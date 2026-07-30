@@ -1,0 +1,174 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:glyph_path/glyph_path.dart';
+import 'package:text_morph_flutter/src/contour_ops.dart';
+
+Contour _contourFromCommands(List<PathCommand> commands) {
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
+Contour _square() {
+  return _contourFromCommands(<PathCommand>[
+    MoveTo(0, 0),
+    LineTo(10, 0),
+    LineTo(10, 10),
+    LineTo(0, 10),
+    ClosePath(),
+  ]);
+}
+
+void main() {
+  group('cubicContourFromContour', () {
+    test('materializes the implicit closing edge', () {
+      final CubicContour c = cubicContourFromContour(_square());
+      expect(c.segments.length, 4);
+      expect(c.start, const Offset(0, 0));
+      expect(c.vertices, const <Offset>[
+        Offset(0, 0),
+        Offset(10, 0),
+        Offset(10, 10),
+        Offset(0, 10),
+      ]);
+    });
+  });
+
+  group('subdivideToCount', () {
+    test('increases segment count without changing the traced shape', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour subdivided = subdivideToCount(square, 8);
+      expect(subdivided.segments.length, 8);
+      for (final Offset v in subdivided.vertices) {
+        final bool onBoundary =
+            v.dx == 0 || v.dx == 10 || v.dy == 0 || v.dy == 10;
+        expect(
+          onBoundary,
+          isTrue,
+          reason: '$v should lie on the square boundary',
+        );
+      }
+    });
+
+    test('leaves the contour unchanged if already at or above the target', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour same = subdivideToCount(square, 2);
+      expect(same.segments.length, 4);
+      expect(same.vertices, square.vertices);
+    });
+  });
+
+  group('reversedCubicContour', () {
+    test('flips winding and preserves the vertex set', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour reversed = reversedCubicContour(square);
+
+      expect(reversed.start, square.start);
+      expect(reversed.vertices.toSet(), square.vertices.toSet());
+
+      final WindingDirection originalWinding = computeWindingDirection(
+        cubicContourToCommands(square),
+      );
+      final WindingDirection reversedWinding = computeWindingDirection(
+        cubicContourToCommands(reversed),
+      );
+      expect(reversedWinding, isNot(originalWinding));
+    });
+
+    test('reversing twice restores the original traversal order', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour roundTrip = reversedCubicContour(
+        reversedCubicContour(square),
+      );
+      expect(roundTrip.vertices, square.vertices);
+    });
+  });
+
+  group('rotatedCubicContour', () {
+    test('shifts the start vertex cyclically without changing the loop', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour rotated = rotatedCubicContour(square, 1);
+      expect(rotated.start, square.vertices[1]);
+      expect(rotated.vertices.toSet(), square.vertices.toSet());
+    });
+
+    test('a shift equal to the vertex count is a no-op', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour rotated = rotatedCubicContour(square, 4);
+      expect(rotated.start, square.start);
+      expect(rotated.vertices, square.vertices);
+    });
+  });
+
+  group('findBestRotation', () {
+    test('finds the shift that re-aligns a rotated copy', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour rotated = rotatedCubicContour(square, 2);
+      final int shift = findBestRotation(square, rotated);
+      final CubicContour realigned = rotatedCubicContour(rotated, shift);
+      expect(realigned.start, square.start);
+      expect(realigned.vertices, square.vertices);
+    });
+  });
+
+  group('alignContourPair', () {
+    test('aligns two geometrically identical contours with different '
+        'winding and start vertex', () {
+      final Contour squareContour = _square();
+      // Same square, traced in the opposite direction starting elsewhere.
+      final Contour reversedContour = _contourFromCommands(<PathCommand>[
+        MoveTo(10, 10),
+        LineTo(10, 0),
+        LineTo(0, 0),
+        LineTo(0, 10),
+        ClosePath(),
+      ]);
+      expect(reversedContour.winding, isNot(squareContour.winding));
+
+      final (CubicContour alignedA, CubicContour alignedB) = alignContourPair(
+        a: cubicContourFromContour(squareContour),
+        windingA: squareContour.winding,
+        b: cubicContourFromContour(reversedContour),
+        windingB: reversedContour.winding,
+      );
+
+      expect(alignedA.segments.length, alignedB.segments.length);
+      double totalDistanceSquared = 0;
+      for (int i = 0; i < alignedA.vertices.length; i++) {
+        totalDistanceSquared +=
+            (alignedA.vertices[i] - alignedB.vertices[i]).distanceSquared;
+      }
+      expect(totalDistanceSquared, closeTo(0, 1e-9));
+    });
+  });
+
+  group('lerpCubicContour', () {
+    test('reproduces the endpoints at t=0 and t=1', () {
+      final CubicContour a = cubicContourFromContour(_square());
+      final CubicContour b = subdivideToCount(
+        a,
+        4,
+      ); // same shape, different object
+      expect(lerpCubicContour(a, b, 0).vertices, a.vertices);
+      expect(lerpCubicContour(a, b, 1).vertices, b.vertices);
+    });
+  });
+
+  group('centroidOf / collapsedTo', () {
+    test('collapses every vertex to the same point', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final Offset centroid = centroidOf(square);
+      expect(centroid, const Offset(5, 5));
+
+      final CubicContour collapsed = collapsedTo(square, centroid);
+      expect(collapsed.segments.length, square.segments.length);
+      expect(collapsed.start, centroid);
+      for (final Offset v in collapsed.vertices) {
+        expect(v, centroid);
+      }
+    });
+  });
+}

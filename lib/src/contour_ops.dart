@@ -1,0 +1,316 @@
+/// Cubic-segment contour representation and the geometric operations needed
+/// to align two contours for interpolation: vertex-count normalization,
+/// winding-direction correction, and start-vertex correspondence search.
+library;
+
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:glyph_path/glyph_path.dart';
+
+/// A single cubic Bézier segment within a [CubicContour].
+///
+/// The segment's start point is implicit: it is the previous segment's [end]
+/// (or the owning [CubicContour.start] for the first segment).
+class CubicSegment {
+  /// Creates a cubic segment with the given control points and endpoint.
+  const CubicSegment(this.c1, this.c2, this.end);
+
+  /// First Bézier control point.
+  final Offset c1;
+
+  /// Second Bézier control point.
+  final Offset c2;
+
+  /// Segment endpoint (on-curve).
+  final Offset end;
+
+  /// Linearly interpolates every point of this segment towards [other].
+  CubicSegment lerpTo(CubicSegment other, double t) {
+    return CubicSegment(
+      lerpOffset(c1, other.c1, t),
+      lerpOffset(c2, other.c2, t),
+      lerpOffset(end, other.end, t),
+    );
+  }
+}
+
+/// A closed contour expressed entirely as cubic Bézier [segments], starting
+/// at [start].
+///
+/// Unlike [Contour], the implicit closing edge (drawn by [ClosePath]) is
+/// materialized as a real trailing segment, so `segments.length` equals the
+/// number of on-curve vertices and every segment has a well-defined pair of
+/// control points to interpolate.
+class CubicContour {
+  /// Creates a cubic contour from an explicit [start] point and [segments].
+  const CubicContour(this.start, this.segments);
+
+  /// The contour's starting on-curve point.
+  final Offset start;
+
+  /// Ordered cubic segments; `segments.last.end` closes back to [start].
+  final List<CubicSegment> segments;
+
+  /// On-curve vertices in order, one per segment (`vertices[i]` is the point
+  /// segment `i` starts from).
+  List<Offset> get vertices {
+    return <Offset>[
+      start,
+      for (int i = 0; i < segments.length - 1; i++) segments[i].end,
+    ];
+  }
+}
+
+/// Linearly interpolates between two points.
+Offset lerpOffset(Offset a, Offset b, double t) {
+  return Offset(a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t);
+}
+
+/// Converts a font-parsed [Contour] into a [CubicContour], elevating
+/// [LineTo] and [QuadTo] segments to cubics and materializing the implicit
+/// closing edge as a real trailing segment.
+///
+/// Throws [ArgumentError] if [contour] is empty or doesn't start with a
+/// [MoveTo] (which shouldn't happen for contours produced by `glyph_path`).
+CubicContour cubicContourFromContour(Contour contour) {
+  final List<PathCommand> commands = contour.commands;
+  if (commands.isEmpty || commands.first is! MoveTo) {
+    throw ArgumentError('Contour commands must start with MoveTo');
+  }
+  final MoveTo moveTo = commands.first as MoveTo;
+  final Offset start = Offset(moveTo.x, moveTo.y);
+  Offset current = start;
+  final List<CubicSegment> segments = <CubicSegment>[];
+
+  for (final PathCommand cmd in commands.skip(1)) {
+    switch (cmd) {
+      case LineTo(:final double x, :final double y):
+        final Offset end = Offset(x, y);
+        segments.add(CubicSegment(current, end, end));
+        current = end;
+      case QuadTo(
+        :final double controlX,
+        :final double controlY,
+        :final double x,
+        :final double y,
+      ):
+        final Offset q = Offset(controlX, controlY);
+        final Offset end = Offset(x, y);
+        final Offset c1 = current + (q - current) * (2 / 3);
+        final Offset c2 = end + (q - end) * (2 / 3);
+        segments.add(CubicSegment(c1, c2, end));
+        current = end;
+      case CubicTo(
+        :final double control1X,
+        :final double control1Y,
+        :final double control2X,
+        :final double control2Y,
+        :final double x,
+        :final double y,
+      ):
+        final Offset end = Offset(x, y);
+        segments.add(
+          CubicSegment(
+            Offset(control1X, control1Y),
+            Offset(control2X, control2Y),
+            end,
+          ),
+        );
+        current = end;
+      case ClosePath():
+        break;
+      case MoveTo():
+        throw ArgumentError('Unexpected MoveTo mid-contour');
+    }
+  }
+
+  // Materialize the implicit closing edge that ClosePath draws.
+  if ((current - start).distanceSquared > 1e-9) {
+    segments.add(CubicSegment(current, start, start));
+  }
+
+  return CubicContour(start, segments);
+}
+
+/// Converts a [CubicContour] back into drawing commands: `MoveTo`, one
+/// `CubicTo` per segment, then `ClosePath`.
+List<PathCommand> cubicContourToCommands(CubicContour contour) {
+  return <PathCommand>[
+    MoveTo(contour.start.dx, contour.start.dy),
+    for (final CubicSegment s in contour.segments)
+      CubicTo(s.c1.dx, s.c1.dy, s.c2.dx, s.c2.dy, s.end.dx, s.end.dy),
+    ClosePath(),
+  ];
+}
+
+/// Splits [segment] (starting from [segStart]) into two cubic segments via
+/// De Casteljau subdivision at `t=0.5`. The concatenation of the two results
+/// traces exactly the same curve as the original.
+(CubicSegment, CubicSegment) _splitCubic(
+  Offset segStart,
+  CubicSegment segment,
+) {
+  const double t = 0.5;
+  final Offset p01 = lerpOffset(segStart, segment.c1, t);
+  final Offset p12 = lerpOffset(segment.c1, segment.c2, t);
+  final Offset p23 = lerpOffset(segment.c2, segment.end, t);
+  final Offset p012 = lerpOffset(p01, p12, t);
+  final Offset p123 = lerpOffset(p12, p23, t);
+  final Offset p0123 = lerpOffset(p012, p123, t);
+  return (CubicSegment(p01, p012, p0123), CubicSegment(p123, p23, segment.end));
+}
+
+/// Returns a [CubicContour] with exactly [targetCount] segments, reached by
+/// repeatedly subdividing the longest remaining segment (by chord length).
+/// Subdivision never changes the traced shape. Returns [contour] unchanged
+/// if it already has at least [targetCount] segments.
+CubicContour subdivideToCount(CubicContour contour, int targetCount) {
+  List<CubicSegment> segments = List<CubicSegment>.of(contour.segments);
+
+  while (segments.length < targetCount) {
+    int splitIndex = 0;
+    double maxLengthSquared = -1;
+    Offset previousPoint = contour.start;
+    for (int i = 0; i < segments.length; i++) {
+      final double lengthSquared =
+          (segments[i].end - previousPoint).distanceSquared;
+      if (lengthSquared > maxLengthSquared) {
+        maxLengthSquared = lengthSquared;
+        splitIndex = i;
+      }
+      previousPoint = segments[i].end;
+    }
+
+    final Offset segStart = splitIndex == 0
+        ? contour.start
+        : segments[splitIndex - 1].end;
+    final (CubicSegment left, CubicSegment right) = _splitCubic(
+      segStart,
+      segments[splitIndex],
+    );
+    segments = <CubicSegment>[
+      ...segments.sublist(0, splitIndex),
+      left,
+      right,
+      ...segments.sublist(splitIndex + 1),
+    ];
+  }
+
+  return CubicContour(contour.start, segments);
+}
+
+/// Subdivides both contours as needed so they end up with the same,
+/// maximal segment count.
+(CubicContour, CubicContour) matchSegmentCount(CubicContour a, CubicContour b) {
+  final int target = math.max(a.segments.length, b.segments.length);
+  return (subdivideToCount(a, target), subdivideToCount(b, target));
+}
+
+/// Returns a contour tracing the same closed loop as [contour] in the
+/// opposite direction, starting from the same point.
+CubicContour reversedCubicContour(CubicContour contour) {
+  final int n = contour.segments.length;
+  if (n == 0) return contour;
+  final List<Offset> vertices = contour.vertices;
+  final List<CubicSegment> newSegments = <CubicSegment>[
+    for (int j = 0; j < n; j++)
+      CubicSegment(
+        contour.segments[n - 1 - j].c2,
+        contour.segments[n - 1 - j].c1,
+        vertices[n - 1 - j],
+      ),
+  ];
+  return CubicContour(contour.start, newSegments);
+}
+
+/// Returns a contour tracing the same closed loop as [contour], but
+/// starting [shift] vertices further along (cyclic, modulo the vertex
+/// count).
+CubicContour rotatedCubicContour(CubicContour contour, int shift) {
+  final int n = contour.segments.length;
+  if (n == 0) return contour;
+  final int s = shift % n;
+  if (s == 0) return contour;
+  final List<Offset> vertices = contour.vertices;
+  final List<CubicSegment> newSegments = <CubicSegment>[
+    for (int j = 0; j < n; j++) contour.segments[(s + j) % n],
+  ];
+  return CubicContour(vertices[s], newSegments);
+}
+
+/// Finds the cyclic rotation of [b] whose vertices best line up with [a]'s,
+/// by minimizing total squared on-curve-point distance. Both contours must
+/// already have the same segment count.
+int findBestRotation(CubicContour a, CubicContour b) {
+  final int n = a.segments.length;
+  if (n == 0) return 0;
+  final List<Offset> va = a.vertices;
+  final List<Offset> vb = b.vertices;
+
+  int bestShift = 0;
+  double bestCost = double.infinity;
+  for (int shift = 0; shift < n; shift++) {
+    double cost = 0;
+    for (int i = 0; i < n; i++) {
+      cost += (va[i] - vb[(shift + i) % n]).distanceSquared;
+    }
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestShift = shift;
+    }
+  }
+  return bestShift;
+}
+
+/// Prepares two contours for direct per-vertex interpolation: normalizes
+/// vertex counts, corrects winding direction, and rotates [b] to the
+/// best-matching cyclic start vertex.
+(CubicContour, CubicContour) alignContourPair({
+  required CubicContour a,
+  required WindingDirection windingA,
+  required CubicContour b,
+  required WindingDirection windingB,
+}) {
+  final (CubicContour matchedA, CubicContour matchedB) = matchSegmentCount(
+    a,
+    b,
+  );
+  final CubicContour windingMatchedB = windingA == windingB
+      ? matchedB
+      : reversedCubicContour(matchedB);
+  final int shift = findBestRotation(matchedA, windingMatchedB);
+  return (matchedA, rotatedCubicContour(windingMatchedB, shift));
+}
+
+/// The average of a contour's on-curve vertices — used as the point a
+/// mismatched contour collapses to/from when it has no counterpart.
+Offset centroidOf(CubicContour contour) {
+  final List<Offset> vertices = contour.vertices;
+  double sumX = 0;
+  double sumY = 0;
+  for (final Offset v in vertices) {
+    sumX += v.dx;
+    sumY += v.dy;
+  }
+  return Offset(sumX / vertices.length, sumY / vertices.length);
+}
+
+/// Returns a contour with the same segment structure as [contour] but every
+/// point collapsed to [point] — a degenerate zero-area counterpart used to
+/// grow/shrink an unmatched contour to/from nothing.
+CubicContour collapsedTo(CubicContour contour, Offset point) {
+  return CubicContour(point, <CubicSegment>[
+    for (int i = 0; i < contour.segments.length; i++)
+      CubicSegment(point, point, point),
+  ]);
+}
+
+/// Interpolates every point of [a] towards [b]. Both contours must already
+/// have the same segment count (see [alignContourPair]).
+CubicContour lerpCubicContour(CubicContour a, CubicContour b, double t) {
+  return CubicContour(lerpOffset(a.start, b.start, t), <CubicSegment>[
+    for (int i = 0; i < a.segments.length; i++)
+      a.segments[i].lerpTo(b.segments[i], t),
+  ]);
+}
