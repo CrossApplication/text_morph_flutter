@@ -22,27 +22,115 @@ class TextMorphDemoApp extends StatelessWidget {
   }
 }
 
+/// One choice in the presets row: a way to build a [MorphSource] (text or
+/// shape), plus the label shown on its chip. [text] is non-null only for
+/// text presets, so tapping the chip can also sync the text field.
+class _Preset {
+  const _Preset(this.label, this.build, {this.text});
+  final String label;
+  final MorphSource Function(Font font) build;
+  final String? text;
+}
+
+_Preset _textPreset(String text) =>
+    _Preset(text, (Font font) => TextSource(font: font, text: text), text: text);
+
 // A few pairs chosen to exercise specific behaviors: "Application"/"Company"
 // and "cats"/"carts" show off GlyphAlignment.diff (shared letters stay put
 // instead of morphing into something else — try the "Idle pulse" slider on
 // "cat"/"cart" to give those static letters some shared motion); "Hi"/"World"
 // and "i"/"a" show off pop-in/out and hole handling when glyph/contour
-// counts differ.
-const List<String> _presets = <String>[
-  'Hello',
-  'World',
-  'Flutter',
-  'Morph',
-  'Application',
-  'Company',
-  'cats',
-  'carts',
-  'cat',
-  'cart',
-  'Hi',
-  'i',
-  'a',
+// counts differ. "★ star"/"◎ ring" show off ShapeSource: morphing text into
+// an arbitrary vector shape (and back) through the exact same MorphSource
+// interface, including a ring's hole being classified correctly.
+final List<_Preset> _presets = <_Preset>[
+  _textPreset('Hello'),
+  _textPreset('World'),
+  _textPreset('Flutter'),
+  _textPreset('Morph'),
+  _textPreset('Application'),
+  _textPreset('Company'),
+  _textPreset('cats'),
+  _textPreset('carts'),
+  _textPreset('cat'),
+  _textPreset('cart'),
+  _textPreset('Hi'),
+  _textPreset('i'),
+  _textPreset('a'),
+  _Preset('★ star', (Font font) => _starShape),
+  _Preset('◎ ring', (Font font) => _ringShape),
 ];
+
+const double _shapeRadius = 50;
+
+final ShapeSource _starShape = _buildStarShape();
+final ShapeSource _ringShape = _buildRingShape();
+
+/// Builds a 5-pointed star as a single contour. Demonstrates the simplest
+/// [ShapeSource] case: one solid contour, no holes.
+ShapeSource _buildStarShape() {
+  const int points = 5;
+  const double innerRadius = _shapeRadius * 0.38;
+  // Offset.fromDirection measures its angle clockwise assuming a Y-down
+  // screen space, but ShapeSource contours use Y-up (matching glyph_path's
+  // font convention) — so +pi/2, not -pi/2, is what actually points the
+  // first vertex straight up here.
+  final List<Offset> vertices = <Offset>[
+    for (int i = 0; i < points * 2; i++)
+      Offset.fromDirection(
+        i * math.pi / points + math.pi / 2,
+        i.isEven ? _shapeRadius : innerRadius,
+      ),
+  ];
+  return ShapeSource(
+    <Contour>[_polygonContour(vertices)],
+    sourceBounds: const Rect.fromLTRB(
+      -_shapeRadius,
+      -_shapeRadius,
+      _shapeRadius,
+      _shapeRadius,
+    ),
+  );
+}
+
+/// Builds a ring (an outer circle with a smaller circle cut out of it) as
+/// two contours wound in opposite directions. Demonstrates that
+/// [ShapeSource] contours are classified into solid/hole role groups (see
+/// [PathMorph]) exactly like a font glyph's own contours are.
+ShapeSource _buildRingShape() {
+  const double innerRadius = _shapeRadius * 0.55;
+  const int segments = 48;
+  return ShapeSource(
+    <Contour>[
+      _polygonContour(_circlePoints(_shapeRadius, segments)),
+      _polygonContour(_circlePoints(innerRadius, segments).reversed.toList()),
+    ],
+    sourceBounds: const Rect.fromLTRB(
+      -_shapeRadius,
+      -_shapeRadius,
+      _shapeRadius,
+      _shapeRadius,
+    ),
+  );
+}
+
+List<Offset> _circlePoints(double radius, int segments) {
+  return <Offset>[
+    for (int i = 0; i < segments; i++)
+      Offset.fromDirection(2 * math.pi * i / segments, radius),
+  ];
+}
+
+Contour _polygonContour(List<Offset> vertices) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(vertices.first.dx, vertices.first.dy),
+    for (final Offset v in vertices.skip(1)) LineTo(v.dx, v.dy),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+}
 
 class DemoPage extends StatefulWidget {
   const DemoPage({super.key});
@@ -52,9 +140,12 @@ class DemoPage extends StatefulWidget {
 }
 
 class _DemoPageState extends State<DemoPage> {
-  final _controller = TextEditingController(text: _presets.first);
+  final _controller = TextEditingController(text: _presets.first.text);
   Font? _font;
-  String _text = _presets.first;
+  // Exactly one of these is meaningful at a time: a selected preset
+  // (`_selectedPresetIndex`) or a submitted custom string (`_customText`).
+  int? _selectedPresetIndex = 0;
+  String? _customText;
   double _fontSize = 96;
   Duration _duration = const Duration(milliseconds: 600);
 
@@ -104,11 +195,26 @@ class _DemoPageState extends State<DemoPage> {
     });
   }
 
-  void _setText(String text) {
+  void _selectPreset(int index) {
+    final _Preset preset = _presets[index];
+    setState(() {
+      _selectedPresetIndex = index;
+      _customText = null;
+      // A literal, not `1 << 32`: that shift compiles to 0 under dart2js,
+      // which then fails Random.nextInt's `0 < max` precondition on web.
+      _wobbleSeed = _wobbleRandom.nextInt(4294967296);
+    });
+    if (preset.text != null) _controller.text = preset.text!;
+  }
+
+  void _submitCustomText(String text) {
     if (text.isEmpty) return;
     setState(() {
-      _text = text;
-      _wobbleSeed = _wobbleRandom.nextInt(1 << 32);
+      _customText = text;
+      _selectedPresetIndex = null;
+      // A literal, not `1 << 32`: that shift compiles to 0 under dart2js,
+      // which then fails Random.nextInt's `0 < max` precondition on web.
+      _wobbleSeed = _wobbleRandom.nextInt(4294967296);
     });
   }
 
@@ -134,14 +240,11 @@ class _DemoPageState extends State<DemoPage> {
                     Wrap(
                       spacing: 8,
                       children: [
-                        for (final preset in _presets)
+                        for (int i = 0; i < _presets.length; i++)
                           ChoiceChip(
-                            label: Text(preset),
-                            selected: _text == preset,
-                            onSelected: (_) {
-                              _controller.text = preset;
-                              _setText(preset);
-                            },
+                            label: Text(_presets[i].label),
+                            selected: _selectedPresetIndex == i,
+                            onSelected: (_) => _selectPreset(i),
                           ),
                       ],
                     ),
@@ -154,7 +257,7 @@ class _DemoPageState extends State<DemoPage> {
                         labelText: 'Custom text',
                         border: OutlineInputBorder(),
                       ),
-                      onSubmitted: _setText,
+                      onSubmitted: _submitCustomText,
                     ),
                     const SizedBox(height: 8),
 
@@ -375,7 +478,9 @@ class _DemoPageState extends State<DemoPage> {
                     ? const Center(child: CircularProgressIndicator())
                     : MorphingText(
                         font: font,
-                        text: _text,
+                        target: _selectedPresetIndex != null
+                            ? _presets[_selectedPresetIndex!].build(font)
+                            : TextSource(font: font, text: _customText!),
                         fontSize: _fontSize,
                         duration: _duration,
                         color: Theme.of(context).colorScheme.primary,

@@ -10,6 +10,7 @@ import 'package:flutter/animation.dart' show Curve;
 import 'package:glyph_path/glyph_path.dart';
 
 import 'morph_options.dart';
+import 'morph_source.dart';
 import 'path_morph.dart';
 
 /// A rendered frame of a [TextMorph] at a particular `t`.
@@ -51,7 +52,8 @@ class CrossFadeGlyph {
   final double alpha;
 }
 
-/// Morphs [from] into [to], rendered with the same [Font] and `fontSize`.
+/// Morphs one [MorphSource] into another — text into text, text into an
+/// arbitrary shape, or shape into shape.
 ///
 /// Glyphs are paired up via [MorphOptions.alignment]: by position
 /// (`GlyphAlignment.byIndex`), by matching identical source characters
@@ -63,6 +65,12 @@ class CrossFadeGlyph {
 /// handling makes them grow from / shrink to nothing rather than popping in
 /// or out. The whole string is kept horizontally centered as it morphs
 /// between potentially different lengths.
+///
+/// Per-glyph alignment only makes sense when both sides are [TextSource] —
+/// a [ShapeSource] has no "characters" to align by index or by identity.
+/// Whenever either side isn't text, the morph always behaves like
+/// `GlyphAlignment.wholePath` regardless of [MorphOptions.alignment]: both
+/// sides flatten into a single contour pool and match as one [PathMorph].
 class TextMorph {
   TextMorph._({
     required List<_Slot> slots,
@@ -74,19 +82,14 @@ class TextMorph {
        _toWidth = toWidth,
        _idlePulseAmount = idlePulseAmount;
 
-  /// Builds a morph from [from] to [to] using [font] at [fontSize].
+  /// Builds a morph from [from] to [to], both rendered as [Font] text, at
+  /// [fontSize]. A convenience wrapper around [TextMorph.between] for the
+  /// common text-to-text case; see there for [style], [stagger], and
+  /// [options].
   ///
   /// [font] must produce cubic-normalized outlines (the default for
   /// [Font.generateGlyphPaths]); see [PathMorph] for contour alignment
   /// details.
-  ///
-  /// [style] chooses the overall rendering approach (see [MorphStyle]);
-  /// [stagger] is the fraction of the animation spent staggering per-glyph
-  /// start times across the string (`0` = every glyph animates in lockstep,
-  /// the default) — it has no effect under
-  /// `MorphOptions.alignment == GlyphAlignment.wholePath`, which has no
-  /// per-glyph slots to stagger. [options] holds the detailed thresholds
-  /// described on [MorphOptions].
   factory TextMorph({
     required Font font,
     required String from,
@@ -96,13 +99,38 @@ class TextMorph {
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
   }) {
+    return TextMorph.between(
+      from: TextSource(font: font, text: from),
+      to: TextSource(font: font, text: to),
+      fontSize: fontSize,
+      style: style,
+      stagger: stagger,
+      options: options,
+    );
+  }
+
+  /// Builds a morph from [from] to [to] — any combination of [TextSource]
+  /// and [ShapeSource] — resolved at [fontSize]'s reference scale.
+  ///
+  /// [style] chooses the overall rendering approach (see [MorphStyle]);
+  /// [stagger] is the fraction of the animation spent staggering per-glyph
+  /// start times across the string (`0` = every glyph animates in lockstep,
+  /// the default) — it has no effect under
+  /// `MorphOptions.alignment == GlyphAlignment.wholePath`, nor whenever
+  /// [from]/[to] aren't both [TextSource] (see the class doc), since
+  /// neither case has more than one slot to stagger. [options] holds the
+  /// detailed thresholds described on [MorphOptions].
+  factory TextMorph.between({
+    required MorphSource from,
+    required MorphSource to,
+    required double fontSize,
+    MorphStyle style = MorphStyle.shape,
+    double stagger = 0.0,
+    MorphOptions options = const MorphOptions(),
+  }) {
     assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
-    final List<GlyphPathResult> fromGlyphs = font
-        .generateGlyphPaths(from, fontSize: fontSize)
-        .glyphs;
-    final List<GlyphPathResult> toGlyphs = font
-        .generateGlyphPaths(to, fontSize: fontSize)
-        .glyphs;
+    final List<GlyphPathResult> fromGlyphs = from.resolveElements(fontSize);
+    final List<GlyphPathResult> toGlyphs = to.resolveElements(fontSize);
 
     final int? fallback = options.lengthMismatchFallback;
     final MorphStyle effectiveStyle =
@@ -111,15 +139,17 @@ class TextMorph {
         ? MorphStyle.crossFade
         : style;
 
-    final List<_Slot> slots = options.alignment == GlyphAlignment.wholePath
-        ? _buildWholePathSlots(fromGlyphs, toGlyphs, effectiveStyle, options)
-        : _buildAlignedSlots(
+    final bool canAlignByGlyph = from is TextSource && to is TextSource;
+    final List<_Slot> slots =
+        canAlignByGlyph && options.alignment != GlyphAlignment.wholePath
+        ? _buildAlignedSlots(
             fromGlyphs,
             toGlyphs,
             effectiveStyle,
             options,
             stagger,
-          );
+          )
+        : _buildWholePathSlots(fromGlyphs, toGlyphs, effectiveStyle, options);
 
     return TextMorph._(
       slots: slots,

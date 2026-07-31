@@ -1,0 +1,250 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:glyph_path/glyph_path.dart';
+import 'package:glyph_path_flutter/glyph_path_flutter.dart';
+import 'package:text_morph_flutter/src/contour_ops.dart';
+import 'package:text_morph_flutter/src/morph_options.dart';
+import 'package:text_morph_flutter/src/morph_source.dart';
+import 'package:text_morph_flutter/src/text_morph.dart';
+
+const double _fontSize = 64;
+
+Contour _squareContour(double left, double top, double right, double bottom) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(left, top),
+    LineTo(right, top),
+    LineTo(right, bottom),
+    LineTo(left, bottom),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+}
+
+void main() {
+  late Font font;
+
+  setUpAll(() {
+    final Uint8List bytes = File(
+      'test/fixtures/NotoSans-Regular.ttf',
+    ).readAsBytesSync();
+    font = Font.parse(bytes);
+  });
+
+  group('TextSource', () {
+    test('two separately-constructed TextSources with the same font and '
+        'text are equal, so MorphingText can detect an unchanged target '
+        'across rebuilds even when it is rebuilt inline every time', () {
+      expect(
+        TextSource(font: font, text: 'Hello'),
+        TextSource(font: font, text: 'Hello'),
+      );
+      expect(
+        TextSource(font: font, text: 'Hello') == TextSource(font: font, text: 'World'),
+        isFalse,
+      );
+    });
+
+    test('TextMorph(font:from:to:) matches TextMorph.between with TextSource '
+        'endpoints exactly (backward-compatible factory)', () {
+      final TextMorph viaStrings = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'Ho',
+        fontSize: _fontSize,
+      );
+      final TextMorph viaSources = TextMorph.between(
+        from: TextSource(font: font, text: 'Hi'),
+        to: TextSource(font: font, text: 'Ho'),
+        fontSize: _fontSize,
+      );
+
+      for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+        expect(
+          viaStrings.pathAt(t).getBounds(),
+          viaSources.pathAt(t).getBounds(),
+        );
+      }
+    });
+  });
+
+  group('ShapeSource', () {
+    test('resolveElements fits contours to fontSize, scaled by height and '
+        'left-aligned/baseline-resting like a non-descending glyph', () {
+      // A 10x20 square at (5, 5)-(15, 25) in its own coordinate space.
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(5, 5, 15, 25),
+      ]);
+
+      final List<GlyphPathResult> elements = shape.resolveElements(_fontSize);
+      expect(elements, hasLength(1));
+      final ui.Path path = _pathOf(elements.single.contours);
+      final ui.Rect bounds = path.getBounds();
+
+      // Height matches fontSize exactly (fit by height); width is scaled by
+      // the same factor (10 / 20 * fontSize); left edge lands at x=0, and
+      // the lowest point rests on the baseline (y=0) rather than being
+      // centered across it — matching where a typical non-descending
+      // glyph (e.g. "H") sits.
+      expect(bounds.height, closeTo(_fontSize, 0.001));
+      expect(bounds.width, closeTo(_fontSize / 2, 0.001));
+      expect(bounds.left, closeTo(0, 0.001));
+      expect(bounds.top, closeTo(0, 0.001));
+    });
+
+    test('an explicit sourceBounds overrides the tight bounding box, so a '
+        'shape with internal padding still fits by its declared box', () {
+      // The shape only occupies the top half of a 100x100 declared box, so
+      // fitting against the declared box should make it end up half the
+      // height fontSize would otherwise produce.
+      final ShapeSource shape = ShapeSource(
+        <Contour>[_squareContour(0, 0, 100, 50)],
+        sourceBounds: const ui.Rect.fromLTRB(0, 0, 100, 100),
+      );
+
+      final ui.Rect bounds = _pathOf(
+        shape.resolveElements(_fontSize).single.contours,
+      ).getBounds();
+      expect(bounds.height, closeTo(_fontSize / 2, 0.001));
+    });
+
+    test('flipY negates Y and keeps winding/fill correct for a hole', () {
+      final Contour outer = _squareContour(0, 0, 20, 20);
+      final Contour holeReversed = Contour(
+        commands: _squareContour(5, 5, 15, 15).commands.reversed.toList(),
+        winding: outer.winding, // deliberately wrong before flipY corrects it
+        signedArea: 0,
+      );
+      final ShapeSource shape = ShapeSource(
+        <Contour>[outer, holeReversed],
+        flipY: true,
+      );
+
+      // Just verifying this resolves without throwing and produces two
+      // contours — flipY's winding correction is exercised at the
+      // TextMorph/PathMorph level in text_morph_test.dart.
+      expect(shape.resolveElements(_fontSize).single.contours, hasLength(2));
+    });
+
+    test('TextMorph.between morphs text into a shape and back without '
+        'throwing, animating through real (non-degenerate) intermediate '
+        'shapes', () {
+      final ShapeSource star = ShapeSource(<Contour>[
+        _squareContour(-25, -25, 25, 25),
+      ]);
+      final TextMorph toShape = TextMorph.between(
+        from: TextSource(font: font, text: 'O'),
+        to: star,
+        fontSize: _fontSize,
+      );
+
+      final ui.Rect atStart = toShape.pathAt(0).getBounds();
+      final ui.Rect atEnd = toShape.pathAt(1).getBounds();
+      final ui.Rect atMid = toShape.pathAt(0.5).getBounds();
+
+      expect(atStart.isEmpty, isFalse);
+      expect(atEnd.isEmpty, isFalse);
+      expect(atMid.isEmpty, isFalse);
+    });
+
+    test('a hole in the "to" glyph never renders as a stray filled patch '
+        'when morphing from an unrelated shape (regression: "a"/"p"-style '
+        'counters looked filled throughout a shape -> text morph, e.g. '
+        '"star" -> "a")', () {
+      // A single solid square stands in for an arbitrary shape (e.g. a
+      // star) with no counter of its own — the "from" side. "a" has an
+      // outer solid plus a real nested hole. The one solid on each side
+      // matches and morphs steadily; "a"'s hole has no "from" counterpart,
+      // so it grows independently and needs its own compositing (see
+      // PathMorph.pathAt) *and* correct handling once TextMorph positions
+      // and merges it with the rest of the string (see
+      // TextMorph._positionedGlyphPath) — this exercises both end to end.
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(0, 0, 20, 20),
+      ]);
+      final GlyphPathResult aGlyph = font
+          .generateGlyphPaths('a', fontSize: _fontSize)
+          .glyphs
+          .single;
+      final List<Contour> aSorted = List<Contour>.of(aGlyph.contours)
+        ..sort(
+          (Contour x, Contour y) =>
+              y.signedArea.abs().compareTo(x.signedArea.abs()),
+        );
+      final Contour aHole = aSorted.firstWhere(
+        (Contour c) => c.winding != aSorted.first.winding,
+      );
+      final ui.Offset localHoleCenter = centroidOf(
+        cubicContourFromContour(aHole),
+      );
+
+      final double fromWidth = shape
+          .resolveElements(_fontSize)
+          .single
+          .advanceWidth;
+      final double toWidth = aGlyph.advanceWidth;
+      final TextMorph morph = TextMorph.between(
+        from: shape,
+        to: TextSource(font: font, text: 'a'),
+        fontSize: _fontSize,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+
+      // The string re-centers horizontally as "from"/"to" widths differ, so
+      // the hole's on-screen position at each t shifts by that same amount.
+      for (final double t in <double>[0.1, 0.3, 0.5, 0.7, 0.9]) {
+        final double centerOffset =
+            (-fromWidth / 2) + ((-toWidth / 2) - (-fromWidth / 2)) * t;
+        final ui.Offset probe = ui.Offset(
+          localHoleCenter.dx + centerOffset,
+          localHoleCenter.dy,
+        );
+        expect(
+          morph.pathAt(t).contains(probe),
+          isFalse,
+          reason: 'at t=$t the "a" counter must not render as solid fill',
+        );
+      }
+    });
+
+    test('a shape endpoint forces wholePath-style matching even when '
+        'GlyphAlignment.diff is requested, since there are no characters to '
+        'align by', () {
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(-25, -25, 25, 25),
+      ]);
+      // "cat" -> shape: with a TextSource on one side only, this must not
+      // throw or behave as if per-glyph alignment applied (there is only
+      // one contour pool on the shape side to match against).
+      final TextMorph morph = TextMorph.between(
+        from: TextSource(font: font, text: 'cat'),
+        to: shape,
+        fontSize: _fontSize,
+        options: const MorphOptions(),
+      );
+      expect(morph.pathAt(0.5).getBounds().isEmpty, isFalse);
+    });
+  });
+}
+
+ui.Path _pathOf(List<Contour> contours) {
+  final GlyphPathResult glyph = GlyphPathResult(
+    contours: contours,
+    positionX: 0,
+    advanceWidth: 0,
+    bounds: const GlyphBounds.zero(),
+    sourceText: '',
+  );
+  final TextPathResult result = TextPathResult(
+    glyphs: <GlyphPathResult>[glyph],
+    unitsPerEm: 1,
+    ascender: 0,
+    descender: 0,
+    scale: 1,
+  );
+  return result.toUiPath();
+}

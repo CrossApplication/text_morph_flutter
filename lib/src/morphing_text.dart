@@ -6,19 +6,33 @@ import 'package:flutter/material.dart';
 import 'package:glyph_path/glyph_path.dart';
 
 import 'morph_options.dart';
+import 'morph_source.dart';
 import 'text_morph.dart';
 
-/// Displays [text] as a filled glyph outline and animates a shape morph
-/// (via [TextMorph]) whenever [text] changes, instead of crossfading.
+/// Displays [target] as a filled outline and animates a shape morph (via
+/// [TextMorph]) whenever [target] changes, instead of crossfading.
+///
+/// [target] can be text ([TextSource]) or an arbitrary shape ([ShapeSource])
+/// interchangeably — since both implement [MorphSource], swapping [target]
+/// between the two (e.g. text → shape → text again) morphs exactly like a
+/// text-to-text change would, with no special-casing needed at the call
+/// site. A chain of several transitions is just the caller driving [target]
+/// through a sequence of sources one at a time, the same way a chain of
+/// plain string changes already works.
 ///
 /// Sizes itself to fill whatever space its parent gives it (like
 /// [CustomPaint]) — wrap it in a [SizedBox] or similar to control its size.
 class MorphingText extends StatefulWidget {
-  /// Creates a [MorphingText] displaying [text] in [font] at [fontSize].
+  /// Creates a [MorphingText] displaying [target] at [fontSize].
+  ///
+  /// [font] provides the reference line metrics (ascender/descender) used
+  /// to position whatever is currently displayed — including a [target]
+  /// that's a [ShapeSource] rather than text — so switching between text
+  /// and shapes keeps a consistent baseline.
   const MorphingText({
     super.key,
     required this.font,
-    required this.text,
+    required this.target,
     required this.fontSize,
     this.color = const Color(0xFF000000),
     this.duration = const Duration(milliseconds: 400),
@@ -28,12 +42,12 @@ class MorphingText extends StatefulWidget {
     this.options = const MorphOptions(),
   });
 
-  /// The parsed font providing glyph outlines and metrics.
+  /// The parsed font providing glyph outlines and reference line metrics.
   final Font font;
 
-  /// The text currently displayed. Changing this triggers a morph
-  /// animation from the previously displayed text.
-  final String text;
+  /// The morph endpoint currently displayed. Changing this triggers a
+  /// morph animation from the previously displayed source.
+  final MorphSource target;
 
   /// Font size in logical pixels.
   final double fontSize;
@@ -68,7 +82,7 @@ class _MorphingTextState extends State<MorphingText>
   late final AnimationController _controller;
   late CurvedAnimation _curved;
   late TextMorph _morph;
-  late String _displayedText;
+  late MorphSource _displayedTarget;
   late double _ascender;
   late double _descender;
 
@@ -81,14 +95,13 @@ class _MorphingTextState extends State<MorphingText>
       value: 1,
     );
     _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
-    _displayedText = widget.text;
-    _morph = _buildMorph(from: widget.text, to: widget.text);
+    _displayedTarget = widget.target;
+    _morph = _buildMorph(from: widget.target, to: widget.target);
     _updateMetrics();
   }
 
-  TextMorph _buildMorph({required String from, required String to}) {
-    return TextMorph(
-      font: widget.font,
+  TextMorph _buildMorph({required MorphSource from, required MorphSource to}) {
+    return TextMorph.between(
       from: from,
       to: to,
       fontSize: widget.fontSize,
@@ -101,9 +114,9 @@ class _MorphingTextState extends State<MorphingText>
   @override
   void didUpdateWidget(covariant MorphingText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != _displayedText) {
-      _morph = _buildMorph(from: _displayedText, to: widget.text);
-      _displayedText = widget.text;
+    if (widget.target != _displayedTarget) {
+      _morph = _buildMorph(from: _displayedTarget, to: widget.target);
+      _displayedTarget = widget.target;
       _updateMetrics();
       _controller
         ..duration = widget.duration
@@ -111,7 +124,7 @@ class _MorphingTextState extends State<MorphingText>
     } else if (widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
         widget.options != oldWidget.options) {
-      _morph = _buildMorph(from: widget.text, to: widget.text);
+      _morph = _buildMorph(from: widget.target, to: widget.target);
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
       _controller.duration = widget.duration;
@@ -120,9 +133,13 @@ class _MorphingTextState extends State<MorphingText>
     }
   }
 
+  // Ascender/descender are pure font-level metrics (see glyph_path's
+  // TextPathResult), unaffected by which string is requested — an empty
+  // string is enough to read them, and stays valid whether `target` is
+  // currently text or a shape.
   void _updateMetrics() {
     final TextPathResult result = widget.font.generateGlyphPaths(
-      widget.text,
+      '',
       fontSize: widget.fontSize,
     );
     _ascender = result.ascender;
