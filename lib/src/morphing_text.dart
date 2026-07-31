@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:glyph_path/glyph_path.dart';
 
+import 'morph_options.dart';
 import 'text_morph.dart';
 
 /// Displays [text] as a filled glyph outline and animates a shape morph
@@ -22,6 +23,9 @@ class MorphingText extends StatefulWidget {
     this.color = const Color(0xFF000000),
     this.duration = const Duration(milliseconds: 400),
     this.curve = Curves.easeInOut,
+    this.style = MorphStyle.shape,
+    this.stagger = 0.0,
+    this.options = const MorphOptions(),
   });
 
   /// The parsed font providing glyph outlines and metrics.
@@ -42,6 +46,18 @@ class MorphingText extends StatefulWidget {
 
   /// Easing curve applied to the morph animation.
   final Curve curve;
+
+  /// How the morph is rendered — direct shape morph, cross-fade, or an
+  /// automatic mix of both. See [MorphStyle].
+  final MorphStyle style;
+
+  /// Fraction of the animation spent staggering per-glyph start times
+  /// across the string, in `[0, 1]`. `0` (the default) animates every
+  /// glyph in lockstep.
+  final double stagger;
+
+  /// Detailed thresholds and timing knobs; see [MorphOptions].
+  final MorphOptions options;
 
   @override
   State<MorphingText> createState() => _MorphingTextState();
@@ -66,30 +82,36 @@ class _MorphingTextState extends State<MorphingText>
     );
     _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     _displayedText = widget.text;
-    _morph = TextMorph(
-      font: widget.font,
-      from: widget.text,
-      to: widget.text,
-      fontSize: widget.fontSize,
-    );
+    _morph = _buildMorph(from: widget.text, to: widget.text);
     _updateMetrics();
+  }
+
+  TextMorph _buildMorph({required String from, required String to}) {
+    return TextMorph(
+      font: widget.font,
+      from: from,
+      to: to,
+      fontSize: widget.fontSize,
+      style: widget.style,
+      stagger: widget.stagger,
+      options: widget.options,
+    );
   }
 
   @override
   void didUpdateWidget(covariant MorphingText oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.text != _displayedText) {
-      _morph = TextMorph(
-        font: widget.font,
-        from: _displayedText,
-        to: widget.text,
-        fontSize: widget.fontSize,
-      );
+      _morph = _buildMorph(from: _displayedText, to: widget.text);
       _displayedText = widget.text;
       _updateMetrics();
       _controller
         ..duration = widget.duration
         ..forward(from: 0);
+    } else if (widget.style != oldWidget.style ||
+        widget.stagger != oldWidget.stagger ||
+        widget.options != oldWidget.options) {
+      _morph = _buildMorph(from: widget.text, to: widget.text);
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
       _controller.duration = widget.duration;
@@ -151,7 +173,7 @@ class _MorphingTextPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final Path path = morph.pathAt(t);
+    final MorphFrame frame = morph.frameAt(t);
     final double textHeight = ascender - descender;
     final double baselineY = (size.height + textHeight) / 2 - ascender;
 
@@ -159,11 +181,25 @@ class _MorphingTextPainter extends CustomPainter {
     canvas.translate(size.width / 2, baselineY + ascender);
     canvas.scale(1, -1);
     canvas.drawPath(
-      path,
+      frame.shapePath,
       Paint()
         ..color = color
         ..style = PaintingStyle.fill,
     );
+    for (final CrossFadeGlyph glyph in frame.crossFades) {
+      canvas.drawPath(
+        glyph.fromPath,
+        Paint()
+          ..color = color.withValues(alpha: color.a * (1 - glyph.alpha))
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        glyph.toPath,
+        Paint()
+          ..color = color.withValues(alpha: color.a * glyph.alpha)
+          ..style = PaintingStyle.fill,
+      );
+    }
     canvas.restore();
   }
 

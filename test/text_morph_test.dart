@@ -6,7 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:glyph_path_flutter/glyph_path_flutter.dart';
 import 'package:text_morph_flutter/src/contour_ops.dart';
-import 'package:text_morph_flutter/src/glyph_morph.dart';
+import 'package:text_morph_flutter/src/morph_options.dart';
+import 'package:text_morph_flutter/src/path_morph.dart';
 import 'package:text_morph_flutter/src/text_morph.dart';
 
 const double _fontSize = 64;
@@ -141,11 +142,338 @@ void main() {
       );
       final ui.Offset holeCenter = centroidOf(cubicContourFromContour(aHole));
 
-      final GlyphMorph morph = GlyphMorph(from: iGlyph, to: aGlyph);
+      final PathMorph morph = PathMorph(
+        from: iGlyph.contours,
+        to: aGlyph.contours,
+      );
       expect(
         morph.pathAt(1).contains(holeCenter),
         isFalse,
         reason: "the 'a' counter must remain a hole, not a filled region",
+      );
+    });
+
+    test('GlyphAlignment.diff prefers pairing identical characters over '
+        "byIndex when both reach the same pop count ('cats' -> 'carts')", () {
+      // byIndex pairs purely by position: once the mid-string "r" insert
+      // shifts everything after it, it morphs "t" into "r" and "s" into
+      // "t" — both at the same 1-pop cost (inserting "r") as the better
+      // alignment, which instead inserts "r" in place and keeps "t"/"s"
+      // matched with their real counterparts (so they stay static).
+      final TextMorph diffAligned = TextMorph(
+        font: font,
+        from: 'cats',
+        to: 'carts',
+        fontSize: _fontSize,
+      );
+      final TextMorph byIndexAligned = TextMorph(
+        font: font,
+        from: 'cats',
+        to: 'carts',
+        fontSize: _fontSize,
+        options: const MorphOptions(alignment: GlyphAlignment.byIndex),
+      );
+
+      // Both reach the same t=1 shape ("carts") regardless of alignment...
+      expect(
+        diffAligned.pathAt(1).getBounds(),
+        byIndexAligned.pathAt(1).getBounds(),
+      );
+      // ...but byIndex's mid-flight wrong pairing (t->r, s->t) traces a
+      // visibly different intermediate shape than diff's (which leaves
+      // "t" and "s" alone and only grows "r" in from a point).
+      expect(
+        diffAligned.pathAt(0.5).getBounds() ==
+            byIndexAligned.pathAt(0.5).getBounds(),
+        isFalse,
+      );
+    });
+
+    test(
+      'GlyphAlignment.diff never produces more pop in/out glyphs than '
+      'byIndex would — for equal-length strings there is no slack to '
+      'reorder without adding pops, so it coincides with byIndex exactly',
+      () {
+        final TextMorph diffAligned = TextMorph(
+          font: font,
+          from: 'HE',
+          to: 'EH',
+          fontSize: _fontSize,
+        );
+        final TextMorph byIndexAligned = TextMorph(
+          font: font,
+          from: 'HE',
+          to: 'EH',
+          fontSize: _fontSize,
+          options: const MorphOptions(alignment: GlyphAlignment.byIndex),
+        );
+
+        expect(
+          diffAligned.pathAt(0.5).getBounds(),
+          byIndexAligned.pathAt(0.5).getBounds(),
+        );
+      },
+    );
+
+    test('MorphStyle.auto cross-fades a structurally dissimilar glyph pair '
+        "but shape-morphs a similar one ('i'->'a' vs 'H'->'E')", () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'iH',
+        to: 'aE',
+        fontSize: _fontSize,
+        style: MorphStyle.auto,
+      );
+      final MorphFrame frame = morph.frameAt(0.5);
+
+      expect(
+        frame.crossFades.length,
+        1,
+        reason:
+            "'i' (dot+stem) -> 'a' (outer+hole) is structurally "
+            "dissimilar enough to cross-fade; 'H' -> 'E' isn't",
+      );
+    });
+
+    test('MorphStyle.crossFade never shape-morphs, even matched glyphs', () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'HI',
+        to: 'HE',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+      );
+      final MorphFrame frame = morph.frameAt(0.5);
+
+      expect(frame.crossFades.length, 2);
+      expect(frame.shapePath.getBounds().isEmpty, isTrue);
+    });
+
+    test('lengthMismatchFallback forces the whole morph to cross-fade once '
+        'the glyph-count difference is large enough', () {
+      final TextMorph forced = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'World',
+        fontSize: _fontSize,
+        options: const MorphOptions(lengthMismatchFallback: 2),
+      );
+      expect(forced.frameAt(0.5).crossFades, isNotEmpty);
+
+      final TextMorph notForced = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'World',
+        fontSize: _fontSize,
+      );
+      expect(notForced.frameAt(0.5).crossFades, isEmpty);
+    });
+
+    test(
+      'stagger shifts per-glyph timing relative to an unstaggered morph',
+      () {
+        final TextMorph unstaggered = TextMorph(
+          font: font,
+          from: 'Hi',
+          to: 'Ho',
+          fontSize: _fontSize,
+        );
+        final TextMorph staggered = TextMorph(
+          font: font,
+          from: 'Hi',
+          to: 'Ho',
+          fontSize: _fontSize,
+          stagger: 0.8,
+        );
+
+        // Endpoints are unaffected by stagger...
+        expect(
+          unstaggered.pathAt(0).getBounds(),
+          staggered.pathAt(0).getBounds(),
+        );
+        expect(
+          unstaggered.pathAt(1).getBounds(),
+          staggered.pathAt(1).getBounds(),
+        );
+        // ...but a heavily staggered morph reaches a visibly different
+        // intermediate shape than one where every glyph moves in lockstep.
+        expect(
+          unstaggered.pathAt(0.5).getBounds() ==
+              staggered.pathAt(0.5).getBounds(),
+          isFalse,
+        );
+      },
+    );
+
+    test('idlePulseAmount makes an otherwise-static matched glyph bulge at '
+        "the midpoint and settle exactly at both ends ('cat' -> 'cart')", () {
+      // "c", "a", "t" are identical characters on both sides, so
+      // GlyphAlignment.diff matches them directly and they don't change
+      // shape at all — only the inserted "r" moves. idlePulseAmount adds
+      // a shared, synchronized bulge to every glyph (including the
+      // otherwise-frozen ones) instead.
+      final TextMorph pulsing = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(idlePulseAmount: 0.2),
+      );
+      final TextMorph still = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+
+      // Exact endpoints are unaffected by the pulse (sin(0) = sin(pi) = 0).
+      expect(pulsing.pathAt(0).getBounds(), still.pathAt(0).getBounds());
+      expect(pulsing.pathAt(1).getBounds(), still.pathAt(1).getBounds());
+      // At the midpoint, the pulsing version's glyphs are visibly larger.
+      final ui.Rect stillMid = still.pathAt(0.5).getBounds();
+      final ui.Rect pulsingMid = pulsing.pathAt(0.5).getBounds();
+      expect(pulsingMid.width, greaterThan(stillMid.width));
+      expect(pulsingMid.height, greaterThan(stillMid.height));
+    });
+
+    test('GlyphAlignment.wholePath reproduces the exact from/to extents at '
+        't=0 and t=1, same as per-glyph alignment', () {
+      final TextMorph wholePath = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+      final ui.Rect fromBounds = boundsFor('cat');
+      final ui.Rect toBounds = boundsFor('cart');
+
+      expect(
+        wholePath.pathAt(0).getBounds().width,
+        closeTo(fromBounds.width, 0.001),
+      );
+      expect(
+        wholePath.pathAt(1).getBounds().width,
+        closeTo(toBounds.width, 0.001),
+      );
+    });
+
+    test('GlyphAlignment.wholePath matches contours globally instead of per '
+        'character, so it traces a different mid-flight shape than diff for '
+        "the same 'cat' -> 'cart' transition", () {
+      final TextMorph wholePath = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+      final TextMorph diffAligned = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+
+      expect(
+        wholePath.pathAt(0.5).getBounds() ==
+            diffAligned.pathAt(0.5).getBounds(),
+        isFalse,
+      );
+    });
+
+    test('GlyphAlignment.wholePath has only one slot, so stagger has no '
+        'effect on it', () {
+      final TextMorph unstaggered = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+      final TextMorph staggered = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        stagger: 0.8,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+
+      for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+        expect(
+          unstaggered.pathAt(t).getBounds(),
+          staggered.pathAt(t).getBounds(),
+        );
+      }
+    });
+
+    test('GlyphAlignment.wholePath cross-fades as a single whole-string slot '
+        'under MorphStyle.crossFade', () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+        options: const MorphOptions(alignment: GlyphAlignment.wholePath),
+      );
+      final MorphFrame frame = morph.frameAt(0.5);
+
+      expect(frame.crossFades.length, 1);
+      expect(frame.shapePath.getBounds().isEmpty, isTrue);
+    });
+
+    test('selfWobbleDetour gives real motion to the otherwise-frozen c/a/t in '
+        "'cat' -> 'cart', unlike wholePath alone (this font's letter areas "
+        'happen to preserve identity ranking, so wholePath alone coincides '
+        'with diff for this exact case)', () {
+      final TextMorph plainDiff = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+      final TextMorph withDetour = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(selfWobbleDetour: 0.3),
+      );
+
+      // Exact endpoints are unaffected by the detour.
+      expect(withDetour.pathAt(0).getBounds(), plainDiff.pathAt(0).getBounds());
+      expect(withDetour.pathAt(1).getBounds(), plainDiff.pathAt(1).getBounds());
+      // At the midpoint, "c"/"a"/"t" are bulging/pinching through their
+      // wobble detour while plain diff leaves them frozen — a real,
+      // visible difference.
+      expect(
+        withDetour.pathAt(0.5).getBounds() == plainDiff.pathAt(0.5).getBounds(),
+        isFalse,
+      );
+    });
+
+    test('MorphOptions.selfWobbleSeed varies the wobble reproducibly at the '
+        "TextMorph level too ('cat' -> 'cart')", () {
+      final TextMorph seed0 = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(selfWobbleDetour: 0.3),
+      );
+      final TextMorph seed1 = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(selfWobbleDetour: 0.3, selfWobbleSeed: 1),
+      );
+
+      expect(
+        seed0.pathAt(0.5).getBounds() == seed1.pathAt(0.5).getBounds(),
+        isFalse,
       );
     });
   });

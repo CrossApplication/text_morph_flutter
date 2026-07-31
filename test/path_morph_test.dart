@@ -1,0 +1,337 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:glyph_path/glyph_path.dart';
+import 'package:text_morph_flutter/src/path_morph.dart';
+
+Contour _squareContour(double left, double top, double right, double bottom) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(left, top),
+    LineTo(right, top),
+    LineTo(right, bottom),
+    LineTo(left, bottom),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
+/// Same square, traced in the opposite direction — i.e. a hole cut into an
+/// outer contour built by [_squareContour] with the same corners.
+Contour _holeSquareContour(
+  double left,
+  double top,
+  double right,
+  double bottom,
+) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(right, bottom),
+    LineTo(right, top),
+    LineTo(left, top),
+    LineTo(left, bottom),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
+void main() {
+  group('PathMorph', () {
+    test('reproduces the from/to shapes exactly at t=0 and t=1', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(5, 5, 15, 15)];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      expect(morph.pathAt(0).getBounds(), const ui.Rect.fromLTRB(0, 0, 10, 10));
+      expect(morph.pathAt(1).getBounds(), const ui.Rect.fromLTRB(5, 5, 15, 15));
+    });
+
+    test('a contour missing from "to" shrinks to a point by t=1', () {
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _squareContour(20, 20, 24, 24),
+      ];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      // t=0: both contours present at full size.
+      expect(morph.pathAt(0).getBounds(), const ui.Rect.fromLTRB(0, 0, 24, 24));
+      // t=1: the leftover contour has collapsed to its centroid (22, 22),
+      // so it no longer contributes area — only a single point beyond the
+      // surviving square's bounds.
+      expect(morph.pathAt(1).getBounds(), const ui.Rect.fromLTRB(0, 0, 22, 22));
+    });
+
+    test(
+      'a contour missing from "from" grows from a point starting at t=0',
+      () {
+        final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+        final List<Contour> to = <Contour>[
+          _squareContour(0, 0, 10, 10),
+          _squareContour(20, 20, 24, 24),
+        ];
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        expect(
+          morph.pathAt(0).getBounds(),
+          const ui.Rect.fromLTRB(0, 0, 22, 22),
+        );
+        expect(
+          morph.pathAt(1).getBounds(),
+          const ui.Rect.fromLTRB(0, 0, 24, 24),
+        );
+      },
+    );
+
+    test('an empty set of contours on either side does not throw', () {
+      // Centroid of the (0, 0)-(10, 10) square, i.e. where it collapses to.
+      const ui.Rect centroidPoint = ui.Rect.fromLTRB(5, 5, 5, 5);
+      const List<Contour> empty = <Contour>[];
+      final List<Contour> filled = <Contour>[_squareContour(0, 0, 10, 10)];
+
+      final PathMorph growing = PathMorph(from: empty, to: filled);
+      expect(growing.pathAt(0).getBounds(), centroidPoint);
+      expect(
+        growing.pathAt(1).getBounds(),
+        const ui.Rect.fromLTRB(0, 0, 10, 10),
+      );
+
+      final PathMorph shrinking = PathMorph(from: filled, to: empty);
+      expect(
+        shrinking.pathAt(0).getBounds(),
+        const ui.Rect.fromLTRB(0, 0, 10, 10),
+      );
+      expect(shrinking.pathAt(1).getBounds(), centroidPoint);
+    });
+
+    test('never pairs a solid contour against a hole, so a hole in "to" '
+        'renders correctly instead of getting filled in (regression)', () {
+      // "from" has two disjoint SOLID contours (same winding), like the
+      // dot and stem of "i". "to" has an outer contour plus a genuine
+      // HOLE nested inside it (opposite winding), like "a"'s counter.
+      // Sorted by area across both glyphs, the small solid contour and
+      // the hole tie for "second largest" — pairing them directly (the
+      // old behavior) forced a winding reversal that flipped the hole's
+      // fill direction.
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 10, 10), // "stem": pairs with the outer shape.
+        _squareContour(20, 20, 24, 24), // "dot": same winding as the stem.
+      ];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 20, 20), // outer
+        _holeSquareContour(5, 5, 15, 15), // hole: opposite winding.
+      ];
+      final PathMorph morph = PathMorph(from: from, to: to);
+      final ui.Path atEnd = morph.pathAt(1);
+
+      expect(
+        atEnd.contains(const ui.Offset(2, 2)),
+        isTrue,
+        reason: 'inside the solid ring',
+      );
+      expect(
+        atEnd.contains(const ui.Offset(10, 17)),
+        isTrue,
+        reason: 'inside the solid ring',
+      );
+      expect(
+        atEnd.contains(const ui.Offset(10, 10)),
+        isFalse,
+        reason: 'inside the hole — must not be filled',
+      );
+    });
+
+    test('useAreaCorrectedPop makes a shrinking contour\'s visible area '
+        'change roughly linearly with t, instead of quadratically', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      const List<Contour> to = <Contour>[];
+
+      final PathMorph corrected = PathMorph(from: from, to: to);
+      final PathMorph linear = PathMorph(
+        from: from,
+        to: to,
+        useAreaCorrectedPop: false,
+      );
+
+      // Both shrink uniformly about the centroid (5, 5), so the bounds
+      // width at t=0.5 directly reports the scale factor in effect.
+      final double correctedWidth = corrected.pathAt(0.5).getBounds().width;
+      final double linearWidth = linear.pathAt(0.5).getBounds().width;
+
+      // Area-corrected: scale = sqrt(1 - t) = sqrt(0.5) ≈ 0.707 -> width ≈ 7.07.
+      expect(correctedWidth, closeTo(10 * math.sqrt(0.5), 0.01));
+      // Plain linear vertex lerp: scale = 1 - t = 0.5 -> width = 5.
+      expect(linearWidth, closeTo(5, 0.01));
+    });
+
+    test('holeAreaRatioThreshold rejects a tiny nested opposite-winding '
+        'contour as a hinting artifact rather than a genuine hole', () {
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 20, 20),
+        _squareContour(9, 9, 11, 11), // same winding: a "dot"-like mark.
+      ];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 20, 20),
+        // Same size/position, but opposite winding and nested — area
+        // ratio (2x2)/(20x20) = 0.01, below the default 0.02 threshold.
+        _holeSquareContour(9, 9, 11, 11),
+      ];
+
+      final PathMorph defaultThreshold = PathMorph(from: from, to: to);
+      // Below the tiny contour's own ratio, so it's classified as a hole.
+      final PathMorph noThreshold = PathMorph(
+        from: from,
+        to: to,
+        holeAreaRatioThreshold: 0.0,
+      );
+
+      // Default: the tiny contour is treated as solid on both sides, so
+      // it pairs directly with its counterpart — nothing left over.
+      expect(defaultThreshold.unmatchedFraction, 0.0);
+      // With no threshold, "to"'s tiny contour becomes a genuine hole
+      // with no counterpart (since "from"'s tiny mark is solid), and
+      // "from"'s tiny mark is left without a solid counterpart either.
+      expect(noThreshold.unmatchedFraction, closeTo(2 / 3, 0.001));
+    });
+
+    test(
+      'contourTimingOffset delays the hole group relative to the solid group',
+      () {
+        final List<Contour> from = <Contour>[_squareContour(0, 0, 20, 20)];
+        final List<Contour> to = <Contour>[
+          _squareContour(0, 0, 20, 20),
+          _holeSquareContour(5, 5, 15, 15),
+        ];
+
+        final PathMorph delayed = PathMorph(
+          from: from,
+          to: to,
+          contourTimingOffset: 0.5,
+        );
+        final PathMorph synced = PathMorph(from: from, to: to);
+
+        // A point just off-center from the hole's centroid (10, 10): still
+        // solid once the hole has grown past it, still filled otherwise.
+        const ui.Offset probe = ui.Offset(11, 10);
+
+        expect(
+          delayed.pathAt(0.3).contains(probe),
+          isTrue,
+          reason: 'hole growth is delayed past t=0.3 by contourTimingOffset',
+        );
+        expect(
+          synced.pathAt(0.3).contains(probe),
+          isFalse,
+          reason: 'without an offset the hole has already started cutting in',
+        );
+      },
+    );
+
+    test('a hole nests inside its own nearest enclosing shape, not whichever '
+        'shape in the pool happens to be biggest (multi-shape pool)', () {
+      // A pool with a big, spatially-distant "decoy" shape alongside an
+      // "i"-like from-side (stem + dot, both solid) and an "a"-like
+      // to-side (outer + a real nested hole). Classifying every contour
+      // against only the single biggest contour in the pool (the decoy)
+      // would find the hole isn't nested in the decoy at all and wrongly
+      // call it solid — which would then get index-paired against
+      // "dot" (opposite winding), forcing a winding reversal that flips
+      // the hole's fill direction. Classifying against each contour's
+      // *nearest* enclosing shape instead correctly nests the hole in
+      // its own "outer", leaving "dot" to harmlessly shrink to a point.
+      final Contour decoy = _squareContour(1000, 1000, 1100, 1100);
+      final Contour stem = _squareContour(0, 0, 10, 10);
+      final Contour dot = _squareContour(20, 20, 24, 24);
+      final Contour outer = _squareContour(0, 0, 20, 20);
+      final Contour hole = _holeSquareContour(5, 5, 15, 15);
+
+      final PathMorph morph = PathMorph(
+        from: <Contour>[decoy, stem, dot],
+        to: <Contour>[decoy, outer, hole],
+      );
+
+      expect(
+        morph.pathAt(1).contains(const ui.Offset(10, 10)),
+        isFalse,
+        reason: 'inside the hole — must not be filled',
+      );
+    });
+
+    test('selfWobbleDetour makes an otherwise-static matched pair pass '
+        'through a genuinely different, wavy shape at the midpoint, then '
+        'settle exactly at both ends', () {
+      // "from" and "to" are the literal same square, like a character
+      // GlyphAlignment.diff leaves unchanged — with no detour this pair
+      // never moves at all.
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
+
+      final PathMorph detoured = PathMorph(
+        from: from,
+        to: to,
+        selfWobbleDetour: 1.0,
+      );
+      final PathMorph still = PathMorph(from: from, to: to);
+
+      // Exact endpoints are unaffected by the detour.
+      expect(detoured.pathAt(0).getBounds(), still.pathAt(0).getBounds());
+      expect(detoured.pathAt(1).getBounds(), still.pathAt(1).getBounds());
+      // At the detour's own midpoint, some of the square's corners bulge
+      // outward while others pinch inward (the lobe count/phase are drawn
+      // from selfWobbleSeed, default 0, so this is deterministic here),
+      // tracing a wider, irregular quadrilateral — no longer a square,
+      // unlike the undetoured version which never moves at all.
+      final ui.Rect detouredMid = detoured.pathAt(0.5).getBounds();
+      expect(detouredMid.width, greaterThan(12));
+      expect(
+        still.pathAt(0.5).getBounds(),
+        const ui.Rect.fromLTRB(0, 0, 10, 10),
+      );
+    });
+
+    test('selfWobbleSeed reproduces the identical wobble for the same seed, '
+        'and a different one for a different seed', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
+
+      final PathMorph seed0a = PathMorph(
+        from: from,
+        to: to,
+        selfWobbleDetour: 1.0,
+      );
+      final PathMorph seed0b = PathMorph(
+        from: from,
+        to: to,
+        selfWobbleDetour: 1.0,
+      );
+      final PathMorph seed1 = PathMorph(
+        from: from,
+        to: to,
+        selfWobbleDetour: 1.0,
+        selfWobbleSeed: 1,
+      );
+
+      expect(
+        seed0a.pathAt(0.5).getBounds(),
+        seed0b.pathAt(0.5).getBounds(),
+        reason: 'same seed (default 0) must reproduce the same wobble',
+      );
+      expect(
+        seed0a.pathAt(0.5).getBounds() == seed1.pathAt(0.5).getBounds(),
+        isFalse,
+        reason: 'a different seed must draw a different lobe count/phase',
+      );
+    });
+  });
+}

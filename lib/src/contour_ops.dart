@@ -239,6 +239,37 @@ CubicContour rotatedCubicContour(CubicContour contour, int shift) {
   return CubicContour(vertices[s], newSegments);
 }
 
+/// Returns a contour tracing a *non-affine* distortion of [contour]: every
+/// point is displaced radially from [center] by a fraction
+/// `amplitude * sin(lobes * angle + phase)` of its own distance from
+/// [center], where `angle` is that point's angle around [center]. Unlike a
+/// rigid rotation or a uniform/anisotropic scale (which all still trace a
+/// congruent or similar copy of the same silhouette), this bulges out and
+/// pinches in around the perimeter — [lobes] times per full turn, rotated
+/// by [phase] — so the result is a genuinely different, wavy shape, not
+/// just a transformed copy of the original.
+CubicContour wobbledContourAround(
+  CubicContour contour,
+  Offset center,
+  double amplitude,
+  int lobes, {
+  double phase = 0.0,
+}) {
+  if (amplitude == 0) return contour;
+  Offset warp(Offset p) {
+    final double dx = p.dx - center.dx;
+    final double dy = p.dy - center.dy;
+    final double angle = math.atan2(dy, dx);
+    final double scale = 1 + amplitude * math.sin(lobes * angle + phase);
+    return Offset(center.dx + dx * scale, center.dy + dy * scale);
+  }
+
+  return CubicContour(warp(contour.start), <CubicSegment>[
+    for (final CubicSegment s in contour.segments)
+      CubicSegment(warp(s.c1), warp(s.c2), warp(s.end)),
+  ]);
+}
+
 /// Finds the cyclic rotation of [b] whose vertices best line up with [a]'s,
 /// by minimizing total squared on-curve-point distance. Both contours must
 /// already have the same segment count.

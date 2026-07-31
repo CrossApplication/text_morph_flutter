@@ -1,0 +1,429 @@
+/// Interpolates an arbitrary set of contours (a "path" — one glyph, a whole
+/// string's flattened outline, or any other vector shape) between two
+/// states.
+library;
+
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:glyph_path/glyph_path.dart';
+import 'package:glyph_path_flutter/glyph_path_flutter.dart';
+
+import 'contour_ops.dart';
+
+/// Morphs one set of contours into another.
+///
+/// Contours are matched within their own "role" group — solid shapes with
+/// solid shapes, holes/counters with holes/counters, determined by nesting
+/// and winding (see [_classifyHoles]) — then normalized to the same vertex
+/// count and aligned for cyclic start vertex; see [alignContourPair].
+/// Contours with no counterpart in their role group collapse to/from their
+/// own centroid rather than being dropped abruptly.
+///
+/// [from] and [to] can be a single glyph's contours, or every contour of an
+/// entire string flattened together (with each glyph's position already
+/// baked into its contours' coordinates) — the algorithm doesn't know or
+/// care which; matching is purely geometric.
+class PathMorph {
+  /// Builds a morph between [from] and [to]. Contour matching and alignment
+  /// happen once here; [pathAt] only interpolates the precomputed pairs.
+  ///
+  /// [holeAreaRatioThreshold], [contourTimingOffset], [useAreaCorrectedPop],
+  /// [selfWobbleDetour] and [selfWobbleSeed] mirror the like-named
+  /// `MorphOptions` fields — see there for their meaning and defaults.
+  PathMorph({
+    required List<Contour> from,
+    required List<Contour> to,
+    double holeAreaRatioThreshold = 0.02,
+    double contourTimingOffset = 0.0,
+    bool useAreaCorrectedPop = true,
+    double selfWobbleDetour = 0.0,
+    int selfWobbleSeed = 0,
+  }) : _pairs = _buildPairs(
+         from,
+         to,
+         holeAreaRatioThreshold,
+         selfWobbleDetour,
+         math.Random(selfWobbleSeed),
+       ),
+       _contourTimingOffset = contourTimingOffset,
+       _useAreaCorrectedPop = useAreaCorrectedPop;
+
+  final List<_ContourPair> _pairs;
+  final double _contourTimingOffset;
+  final bool _useAreaCorrectedPop;
+
+  /// The fraction of this path's contour pairs that have no counterpart on
+  /// the other side (and so grow/shrink from a point rather than morphing
+  /// between two real shapes). Used by `MorphStyle.auto` to decide whether
+  /// a pair is similar enough to shape-morph or should cross-fade instead.
+  double get unmatchedFraction {
+    if (_pairs.isEmpty) return 0.0;
+    final int unmatched = _pairs
+        .where((_ContourPair pair) => pair.kind != _PairKind.matched)
+        .length;
+    return unmatched / _pairs.length;
+  }
+
+  /// Returns the interpolated outline at `t`, where `t = 0` reproduces the
+  /// `from` contours and `t = 1` reproduces the `to` contours.
+  ui.Path pathAt(double t) {
+    final List<Contour> contours = <Contour>[
+      for (final _ContourPair pair in _pairs)
+        _contourAt(
+          pair,
+          _windowedT(t, pair.group, _contourTimingOffset),
+          _useAreaCorrectedPop,
+        ),
+    ];
+    return pathForContours(contours);
+  }
+
+  static double _windowedT(double t, _PairGroup group, double offset) {
+    if (offset == 0) return t;
+    final double d = offset.clamp(-0.99, 0.99);
+    final (double begin, double end) = group == _PairGroup.hole
+        ? (math.max(0.0, d), 1.0 + math.min(0.0, d))
+        : (math.max(0.0, -d), 1.0 + math.min(0.0, -d));
+    if (end <= begin) return t < begin ? 0.0 : 1.0;
+    return ((t - begin) / (end - begin)).clamp(0.0, 1.0);
+  }
+
+  static Contour _contourAt(
+    _ContourPair pair,
+    double t,
+    bool useAreaCorrectedPop,
+  ) {
+    final CubicContour interpolated;
+    final (CubicContour, CubicContour)? detour = pair.detour;
+    if (detour != null) {
+      // Two-hop detour: from -> a wobbled (genuinely different silhouette)
+      // copy of itself at the midpoint -> back out to "to".
+      final (CubicContour mid, CubicContour detourTo) = detour;
+      interpolated = t <= 0.5
+          ? lerpCubicContour(pair.from, mid, t / 0.5)
+          : lerpCubicContour(mid, detourTo, (t - 0.5) / 0.5);
+    } else {
+      final double effectiveT = useAreaCorrectedPop
+          ? _areaCorrectedT(pair.kind, t)
+          : t;
+      interpolated = lerpCubicContour(pair.from, pair.to, effectiveT);
+    }
+    final List<PathCommand> commands = cubicContourToCommands(interpolated);
+    final ({WindingDirection winding, double signedArea}) winding =
+        computeWindingResult(commands);
+    return Contour(
+      commands: commands,
+      winding: winding.winding,
+      signedArea: winding.signedArea,
+    );
+  }
+
+  // A contour with no counterpart collapses to/from a single point, which
+  // is a uniform scale of the shape about that point. Scaling by a linear
+  // vertex lerp makes the visible area change with the *square* of `t`
+  // (area ∝ scale²), reading as "nothing, then a sudden pop" — so instead
+  // the lerp parameter itself is sqrt-remapped, making the area change
+  // linearly with `t`.
+  static double _areaCorrectedT(_PairKind kind, double t) {
+    switch (kind) {
+      case _PairKind.matched:
+        return t;
+      case _PairKind.growing:
+        return math.sqrt(t.clamp(0.0, 1.0));
+      case _PairKind.shrinking:
+        return 1 - math.sqrt((1 - t).clamp(0.0, 1.0));
+    }
+  }
+
+  static List<_ContourPair> _buildPairs(
+    List<Contour> from,
+    List<Contour> to,
+    double holeAreaRatioThreshold,
+    double selfWobbleDetour,
+    math.Random wobbleRandom,
+  ) {
+    // Contours are matched separately within their own "role" group — solid
+    // shapes with solid shapes, holes/counters with holes/counters — never
+    // across roles. See [_classifyHoles] for how a contour's role is
+    // decided. Pairing a solid contour against a real hole would force one
+    // side's winding to reverse for vertex correspondence, which flips its
+    // fill direction — turning a hole into a filled region (or vice versa)
+    // at whichever end wasn't reversed.
+    final List<Contour> fromSorted = _sortedByArea(from);
+    final List<Contour> toSorted = _sortedByArea(to);
+
+    final (List<Contour> fromSolid, List<Contour> fromHoles) = _splitByRole(
+      fromSorted,
+      holeAreaRatioThreshold,
+    );
+    final (List<Contour> toSolid, List<Contour> toHoles) = _splitByRole(
+      toSorted,
+      holeAreaRatioThreshold,
+    );
+
+    return <_ContourPair>[
+      ..._pairGroup(
+        fromSolid,
+        toSolid,
+        _PairGroup.solid,
+        selfWobbleDetour,
+        wobbleRandom,
+      ),
+      ..._pairGroup(
+        fromHoles,
+        toHoles,
+        _PairGroup.hole,
+        selfWobbleDetour,
+        wobbleRandom,
+      ),
+    ];
+  }
+
+  static (List<Contour> solid, List<Contour> holes) _splitByRole(
+    List<Contour> areaSorted,
+    double holeAreaRatioThreshold,
+  ) {
+    if (areaSorted.isEmpty) return (const <Contour>[], const <Contour>[]);
+    final List<bool> isHole = _classifyHoles(
+      areaSorted,
+      holeAreaRatioThreshold,
+    );
+    final List<Contour> solid = <Contour>[];
+    final List<Contour> holes = <Contour>[];
+    for (int i = 0; i < areaSorted.length; i++) {
+      (isHole[i] ? holes : solid).add(areaSorted[i]);
+    }
+    return (solid, holes);
+  }
+
+  /// Decides, for each of [contours], whether it's a hole/counter cut into
+  /// some other contour or a solid shape of its own.
+  ///
+  /// A contour is a hole only if it has a *nearest* (smallest-area)
+  /// enclosing contour that (a) is bigger, (b) winds the opposite
+  /// direction — the combination that actually cuts a hole under the
+  /// nonzero fill rule — and (c) is large enough relative to that parent to
+  /// not be hinting noise ([holeAreaRatioThreshold]). Testing against the
+  /// *nearest* enclosing contour (rather than, say, the single largest
+  /// contour overall) is what makes this correct for a pool of contours
+  /// pulled from more than one shape: each hole must nest inside its own
+  /// shape's outline, not get compared against whichever shape in the pool
+  /// happens to be biggest. For a single ordinary glyph (one outer contour
+  /// and its own holes) this produces the same result as comparing against
+  /// the single largest contour, since there's only one bigger contour to
+  /// begin with.
+  ///
+  /// Winding alone isn't enough: an isolated mark like the dot of "i"
+  /// doesn't overlap anything, so a font is free to author it with either
+  /// winding without any visual effect, and it must not be mistaken for a
+  /// hole just because it happens to differ from a same-shape stem.
+  static List<bool> _classifyHoles(
+    List<Contour> contours,
+    double holeAreaRatioThreshold,
+  ) {
+    final int n = contours.length;
+    final List<double> areas = <double>[
+      for (final Contour c in contours) c.signedArea.abs(),
+    ];
+    final List<List<ui.Offset>> polygons = <List<ui.Offset>>[
+      for (final Contour c in contours) cubicContourFromContour(c).vertices,
+    ];
+    final List<ui.Offset> centroids = <ui.Offset>[
+      for (final List<ui.Offset> polygon in polygons) _averageOf(polygon),
+    ];
+
+    final List<bool> isHole = List<bool>.filled(n, false);
+    for (int i = 0; i < n; i++) {
+      double? nearestParentArea;
+      for (int j = 0; j < n; j++) {
+        if (i == j || areas[j] <= areas[i]) continue;
+        if (contours[j].winding == contours[i].winding) continue;
+        if (!_isInsidePolygon(centroids[i], polygons[j])) continue;
+        if (nearestParentArea == null || areas[j] < nearestParentArea) {
+          nearestParentArea = areas[j];
+        }
+      }
+      isHole[i] =
+          nearestParentArea != null &&
+          (nearestParentArea == 0 ||
+              areas[i] / nearestParentArea >= holeAreaRatioThreshold);
+    }
+    return isHole;
+  }
+
+  static ui.Offset _averageOf(List<ui.Offset> points) {
+    double sumX = 0;
+    double sumY = 0;
+    for (final ui.Offset p in points) {
+      sumX += p.dx;
+      sumY += p.dy;
+    }
+    return ui.Offset(sumX / points.length, sumY / points.length);
+  }
+
+  /// Ray-casting point-in-polygon test against [polygon]'s on-curve
+  /// vertices — an approximation that ignores curve bulge, precise enough
+  /// to tell whether one contour is nested inside another.
+  static bool _isInsidePolygon(ui.Offset point, List<ui.Offset> polygon) {
+    bool inside = false;
+    for (int i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      final ui.Offset pi = polygon[i];
+      final ui.Offset pj = polygon[j];
+      final bool straddles = (pi.dy > point.dy) != (pj.dy > point.dy);
+      if (straddles &&
+          point.dx <
+              (pj.dx - pi.dx) * (point.dy - pi.dy) / (pj.dy - pi.dy) + pi.dx) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  static List<_ContourPair> _pairGroup(
+    List<Contour> fromGroup,
+    List<Contour> toGroup,
+    _PairGroup group,
+    double selfWobbleDetour,
+    math.Random wobbleRandom,
+  ) {
+    final int matched = math.min(fromGroup.length, toGroup.length);
+    final List<_ContourPair> pairs = <_ContourPair>[];
+
+    for (int i = 0; i < matched; i++) {
+      final CubicContour a = cubicContourFromContour(fromGroup[i]);
+      final CubicContour b = cubicContourFromContour(toGroup[i]);
+      final (CubicContour alignedA, CubicContour alignedB) = alignContourPair(
+        a: a,
+        windingA: fromGroup[i].winding,
+        b: b,
+        windingB: toGroup[i].winding,
+      );
+      pairs.add(
+        _ContourPair(
+          alignedA,
+          alignedB,
+          _PairKind.matched,
+          group,
+          detour: _buildDetour(
+            alignedA,
+            alignedB,
+            selfWobbleDetour,
+            wobbleRandom,
+          ),
+        ),
+      );
+    }
+
+    // Leftover "from" contours have no counterpart: shrink to their centroid.
+    for (int i = matched; i < fromGroup.length; i++) {
+      final CubicContour a = cubicContourFromContour(fromGroup[i]);
+      pairs.add(
+        _ContourPair(
+          a,
+          collapsedTo(a, centroidOf(a)),
+          _PairKind.shrinking,
+          group,
+        ),
+      );
+    }
+
+    // Leftover "to" contours have no counterpart: grow from their centroid.
+    for (int i = matched; i < toGroup.length; i++) {
+      final CubicContour b = cubicContourFromContour(toGroup[i]);
+      pairs.add(
+        _ContourPair(
+          collapsedTo(b, centroidOf(b)),
+          b,
+          _PairKind.growing,
+          group,
+        ),
+      );
+    }
+
+    return pairs;
+  }
+
+  /// Builds the two-hop "self wobble" detour for a matched pair: [alignedA]
+  /// warped into a genuinely different, wavy silhouette of itself (see
+  /// [wobbledContourAround]) at the detour's midpoint, then back out to
+  /// [alignedB]. [amplitude] is the wobble's strength (`0` disables it —
+  /// the default — and returns `null`). The lobe count (2–5) and phase are
+  /// drawn from [wobbleRandom], so repeated pairs — different letters
+  /// within one string, or the same transition replayed with a different
+  /// `MorphOptions.selfWobbleSeed` — don't all trace the identical wobble.
+  ///
+  /// Unlike the initial alignment between [alignedA] and [alignedB], no
+  /// new correspondence search is needed for either hop here:
+  /// [wobbledContourAround] and [lerpCubicContour] never reorder vertices,
+  /// so the midpoint stays aligned with both [alignedA] (which it came
+  /// from) and [alignedB] (which already corresponds to [alignedA]
+  /// vertex-for-vertex).
+  static (CubicContour, CubicContour)? _buildDetour(
+    CubicContour alignedA,
+    CubicContour alignedB,
+    double amplitude,
+    math.Random wobbleRandom,
+  ) {
+    if (amplitude == 0) return null;
+    final int lobes = 2 + wobbleRandom.nextInt(4);
+    final double phase = wobbleRandom.nextDouble() * 2 * math.pi;
+    final CubicContour mid = wobbledContourAround(
+      alignedA,
+      centroidOf(alignedA),
+      amplitude,
+      lobes,
+      phase: phase,
+    );
+    return (mid, alignedB);
+  }
+
+  static List<Contour> _sortedByArea(List<Contour> contours) {
+    final List<Contour> sorted = List<Contour>.of(contours);
+    sorted.sort(
+      (Contour a, Contour b) =>
+          b.signedArea.abs().compareTo(a.signedArea.abs()),
+    );
+    return sorted;
+  }
+}
+
+/// Whether a contour pair belongs to the solid-shape role group or the
+/// hole/counter role group — see [PathMorph._classifyHoles].
+enum _PairGroup { solid, hole }
+
+/// Whether a contour pair morphs between two real shapes, or has no
+/// counterpart on one side and grows/shrinks from a point instead.
+enum _PairKind { matched, growing, shrinking }
+
+class _ContourPair {
+  const _ContourPair(this.from, this.to, this.kind, this.group, {this.detour});
+  final CubicContour from;
+  final CubicContour to;
+  final _PairKind kind;
+  final _PairGroup group;
+
+  /// The self-wobble detour's (midpoint, "to") pair — see
+  /// [PathMorph._buildDetour]. Only ever set for [_PairKind.matched] pairs.
+  final (CubicContour, CubicContour)? detour;
+}
+
+/// Builds a [ui.Path] from a set of [contours] by wrapping them in a
+/// degenerate one-glyph [TextPathResult].
+ui.Path pathForContours(List<Contour> contours) {
+  final GlyphPathResult glyph = GlyphPathResult(
+    contours: contours,
+    positionX: 0,
+    advanceWidth: 0,
+    bounds: const GlyphBounds.zero(),
+    sourceText: '',
+  );
+  final TextPathResult result = TextPathResult(
+    glyphs: <GlyphPathResult>[glyph],
+    unitsPerEm: 1,
+    ascender: 0,
+    descender: 0,
+    scale: 1,
+  );
+  return result.toUiPath();
+}

@@ -3,101 +3,510 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/animation.dart' show Curve;
 import 'package:glyph_path/glyph_path.dart';
 
-import 'glyph_morph.dart';
+import 'morph_options.dart';
+import 'path_morph.dart';
+
+/// A rendered frame of a [TextMorph] at a particular `t`.
+///
+/// Most glyphs render as a single, opaque [shapePath]; glyphs chosen for a
+/// cross-fade (see [MorphStyle]) are reported separately in [crossFades]
+/// since a [ui.Path] alone can't express their per-glyph alpha blend.
+class MorphFrame {
+  /// Creates a [MorphFrame].
+  const MorphFrame({required this.shapePath, required this.crossFades});
+
+  /// The combined, already-positioned outline of every glyph rendered as a
+  /// direct shape morph this frame — draw with a single, opaque fill.
+  final ui.Path shapePath;
+
+  /// Glyphs rendered as a cross-fade this frame, each already positioned.
+  final List<CrossFadeGlyph> crossFades;
+}
+
+/// A single glyph slot rendered as a cross-fade between a static "from"
+/// shape and a static "to" shape, rather than as a direct outline morph.
+class CrossFadeGlyph {
+  /// Creates a [CrossFadeGlyph].
+  const CrossFadeGlyph({
+    required this.fromPath,
+    required this.toPath,
+    required this.alpha,
+  });
+
+  /// The "from" glyph's static outline, already positioned.
+  final ui.Path fromPath;
+
+  /// The "to" glyph's static outline, already positioned.
+  final ui.Path toPath;
+
+  /// Cross-fade progress: `0` shows only [fromPath] at full opacity, `1`
+  /// shows only [toPath]; values in between should be drawn as a linear
+  /// opacity blend of both.
+  final double alpha;
+}
 
 /// Morphs [from] into [to], rendered with the same [Font] and `fontSize`.
 ///
-/// Glyphs are paired by index up to the shorter string's length; extra
-/// glyphs on the longer side are paired against an empty placeholder at
-/// their own position, so [GlyphMorph]'s leftover-contour handling makes
-/// them grow from / shrink to nothing rather than popping in or out. The
-/// whole string is kept horizontally centered as it morphs between
-/// potentially different lengths.
+/// Glyphs are paired up via [MorphOptions.alignment]: by position
+/// (`GlyphAlignment.byIndex`), by matching identical source characters
+/// wherever they fall in the two strings and index-pairing the remaining
+/// runs (`GlyphAlignment.diff`, the default), or not aligned by glyph at
+/// all (`GlyphAlignment.wholePath`) — see there for the difference. Under
+/// `byIndex`/`diff`, glyphs with no counterpart pair against an empty
+/// placeholder at their own position, so [PathMorph]'s leftover-contour
+/// handling makes them grow from / shrink to nothing rather than popping in
+/// or out. The whole string is kept horizontally centered as it morphs
+/// between potentially different lengths.
 class TextMorph {
   TextMorph._({
-    required List<_PositionedGlyphMorph> glyphMorphs,
+    required List<_Slot> slots,
     required double fromWidth,
     required double toWidth,
-  }) : _glyphMorphs = glyphMorphs,
+    required double idlePulseAmount,
+  }) : _slots = slots,
        _fromWidth = fromWidth,
-       _toWidth = toWidth;
+       _toWidth = toWidth,
+       _idlePulseAmount = idlePulseAmount;
 
   /// Builds a morph from [from] to [to] using [font] at [fontSize].
   ///
   /// [font] must produce cubic-normalized outlines (the default for
-  /// [Font.generateGlyphPaths]); see [GlyphMorph] for contour alignment
+  /// [Font.generateGlyphPaths]); see [PathMorph] for contour alignment
   /// details.
+  ///
+  /// [style] chooses the overall rendering approach (see [MorphStyle]);
+  /// [stagger] is the fraction of the animation spent staggering per-glyph
+  /// start times across the string (`0` = every glyph animates in lockstep,
+  /// the default) — it has no effect under
+  /// `MorphOptions.alignment == GlyphAlignment.wholePath`, which has no
+  /// per-glyph slots to stagger. [options] holds the detailed thresholds
+  /// described on [MorphOptions].
   factory TextMorph({
     required Font font,
     required String from,
     required String to,
     required double fontSize,
+    MorphStyle style = MorphStyle.shape,
+    double stagger = 0.0,
+    MorphOptions options = const MorphOptions(),
   }) {
+    assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
     final List<GlyphPathResult> fromGlyphs = font
         .generateGlyphPaths(from, fontSize: fontSize)
         .glyphs;
     final List<GlyphPathResult> toGlyphs = font
         .generateGlyphPaths(to, fontSize: fontSize)
         .glyphs;
-    final int matched = math.min(fromGlyphs.length, toGlyphs.length);
-    final List<_PositionedGlyphMorph> glyphMorphs = <_PositionedGlyphMorph>[];
 
-    for (int i = 0; i < matched; i++) {
-      glyphMorphs.add(
-        _PositionedGlyphMorph(
-          morph: GlyphMorph(from: fromGlyphs[i], to: toGlyphs[i]),
-          fromX: fromGlyphs[i].positionX,
-          toX: toGlyphs[i].positionX,
-        ),
-      );
-    }
-    for (int i = matched; i < fromGlyphs.length; i++) {
-      final GlyphPathResult g = fromGlyphs[i];
-      glyphMorphs.add(
-        _PositionedGlyphMorph(
-          morph: GlyphMorph(from: g, to: _emptyGlyphAt(g.positionX)),
-          fromX: g.positionX,
-          toX: g.positionX,
-        ),
-      );
-    }
-    for (int i = matched; i < toGlyphs.length; i++) {
-      final GlyphPathResult g = toGlyphs[i];
-      glyphMorphs.add(
-        _PositionedGlyphMorph(
-          morph: GlyphMorph(from: _emptyGlyphAt(g.positionX), to: g),
-          fromX: g.positionX,
-          toX: g.positionX,
-        ),
-      );
-    }
+    final int? fallback = options.lengthMismatchFallback;
+    final MorphStyle effectiveStyle =
+        fallback != null &&
+            (fromGlyphs.length - toGlyphs.length).abs() >= fallback
+        ? MorphStyle.crossFade
+        : style;
+
+    final List<_Slot> slots = options.alignment == GlyphAlignment.wholePath
+        ? _buildWholePathSlots(fromGlyphs, toGlyphs, effectiveStyle, options)
+        : _buildAlignedSlots(
+            fromGlyphs,
+            toGlyphs,
+            effectiveStyle,
+            options,
+            stagger,
+          );
 
     return TextMorph._(
-      glyphMorphs: glyphMorphs,
+      slots: slots,
       fromWidth: _lineWidth(fromGlyphs),
       toWidth: _lineWidth(toGlyphs),
+      idlePulseAmount: options.idlePulseAmount,
     );
   }
 
-  final List<_PositionedGlyphMorph> _glyphMorphs;
+  static List<_Slot> _buildAlignedSlots(
+    List<GlyphPathResult> fromGlyphs,
+    List<GlyphPathResult> toGlyphs,
+    MorphStyle style,
+    MorphOptions options,
+    double stagger,
+  ) {
+    final List<_AlignOp> ops = options.alignment == GlyphAlignment.byIndex
+        ? _byIndexAlignment(fromGlyphs.length, toGlyphs.length)
+        : _diffAlignment(fromGlyphs, toGlyphs);
+
+    final int slotCount = ops.length;
+    return <_Slot>[
+      for (int i = 0; i < slotCount; i++)
+        _buildSlot(
+          ops[i],
+          fromGlyphs,
+          toGlyphs,
+          style,
+          options,
+          _staggerWindow(i, slotCount, stagger, options.staggerCurve),
+          i,
+        ),
+    ];
+  }
+
+  /// Builds the single slot used by `GlyphAlignment.wholePath`: both
+  /// strings' glyphs are flattened into one contour pool each (with every
+  /// glyph's position baked in as an absolute coordinate shift, see
+  /// [_flattenGlyphs]), and matched as a single [PathMorph] — contours pair
+  /// up by role and area rank across the *entire* string, not scoped to
+  /// same-character pairs, so e.g. "cat" -> "cart" no longer leaves "c",
+  /// "a" and "t" perfectly still while only "r" moves.
+  static List<_Slot> _buildWholePathSlots(
+    List<GlyphPathResult> fromGlyphs,
+    List<GlyphPathResult> toGlyphs,
+    MorphStyle style,
+    MorphOptions options,
+  ) {
+    final GlyphPathResult wholeFrom = _wholePath(_flattenGlyphs(fromGlyphs));
+    final GlyphPathResult wholeTo = _wholePath(_flattenGlyphs(toGlyphs));
+    const (double, double) window = (0.0, 1.0);
+
+    if (style == MorphStyle.crossFade) {
+      return <_Slot>[_Slot.crossFade(wholeFrom, wholeTo, window)];
+    }
+
+    final PathMorph morph = PathMorph(
+      from: wholeFrom.contours,
+      to: wholeTo.contours,
+      holeAreaRatioThreshold: options.holeAreaRatioThreshold,
+      contourTimingOffset: options.contourTimingOffset,
+      useAreaCorrectedPop: options.useAreaCorrectedPop,
+      selfWobbleDetour: options.selfWobbleDetour,
+      selfWobbleSeed: options.selfWobbleSeed,
+    );
+    final bool crossFade =
+        style == MorphStyle.auto &&
+        morph.unmatchedFraction > options.dissimilarityThreshold;
+    return <_Slot>[
+      crossFade
+          ? _Slot.crossFade(wholeFrom, wholeTo, window)
+          : _Slot.shape(morph, 0, 0, window),
+    ];
+  }
+
+  /// Flattens [glyphs] into one contour pool with each glyph's [positionX]
+  /// baked in as an absolute coordinate shift.
+  static List<Contour> _flattenGlyphs(List<GlyphPathResult> glyphs) {
+    return <Contour>[
+      for (final GlyphPathResult glyph in glyphs)
+        for (final Contour contour in glyph.contours)
+          _shiftedContour(contour, glyph.positionX),
+    ];
+  }
+
+  // Translating a closed contour doesn't change its signed area or winding
+  // direction, so those carry over unchanged — only the coordinates shift,
+  // via glyph_path's own `PathCommandListTransform.translate`.
+  static Contour _shiftedContour(Contour contour, double dx) {
+    if (dx == 0) return contour;
+    return Contour(
+      commands: contour.commands.translate(dx),
+      winding: contour.winding,
+      signedArea: contour.signedArea,
+    );
+  }
+
+  static GlyphPathResult _wholePath(List<Contour> contours) {
+    return GlyphPathResult(
+      contours: contours,
+      positionX: 0,
+      advanceWidth: 0,
+      bounds: const GlyphBounds.zero(),
+      sourceText: '',
+    );
+  }
+
+  final List<_Slot> _slots;
   final double _fromWidth;
   final double _toWidth;
+  final double _idlePulseAmount;
 
   /// Returns the interpolated string outline at `t`, where `t = 0`
   /// reproduces `from` and `t = 1` reproduces `to`, both horizontally
   /// centered around x = 0.
+  ///
+  /// This only reflects shape-morph geometry: a glyph rendered as a
+  /// cross-fade (see [MorphStyle]) contributes its "from" shape for
+  /// `t < 0.5` and its "to" shape for `t >= 0.5`, since a single [ui.Path]
+  /// can't express a per-glyph alpha blend. Use [frameAt] for a
+  /// cross-fade-aware result.
   ui.Path pathAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
     final ui.Path path = ui.Path();
-    for (final _PositionedGlyphMorph g in _glyphMorphs) {
-      final double x = _lerp(g.fromX, g.toX, t) + centerOffset;
-      path.addPath(g.morph.pathAt(t), ui.Offset(x, 0));
+    for (final _Slot slot in _slots) {
+      final double effectiveT = slot.windowed(t);
+      final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
+      final ui.Path glyphPath = switch (slot.mode) {
+        _RenderMode.shape => slot.morph!.pathAt(effectiveT),
+        _RenderMode.crossFade =>
+          effectiveT < 0.5 ? slot.fromStaticPath! : slot.toStaticPath!,
+      };
+      path.addPath(
+        _positionedGlyphPath(glyphPath, x, _pulseScale(effectiveT)),
+        ui.Offset.zero,
+      );
     }
     return path;
+  }
+
+  /// Returns the interpolated frame at `t`, separating shape-morph geometry
+  /// from cross-fade glyphs so both can be rendered correctly.
+  MorphFrame frameAt(double t) {
+    final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
+    final ui.Path shapePath = ui.Path();
+    final List<CrossFadeGlyph> crossFades = <CrossFadeGlyph>[];
+    for (final _Slot slot in _slots) {
+      final double effectiveT = slot.windowed(t);
+      final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
+      final double scale = _pulseScale(effectiveT);
+      switch (slot.mode) {
+        case _RenderMode.shape:
+          shapePath.addPath(
+            _positionedGlyphPath(slot.morph!.pathAt(effectiveT), x, scale),
+            ui.Offset.zero,
+          );
+        case _RenderMode.crossFade:
+          crossFades.add(
+            CrossFadeGlyph(
+              fromPath: _positionedGlyphPath(slot.fromStaticPath!, x, scale),
+              toPath: _positionedGlyphPath(slot.toStaticPath!, x, scale),
+              alpha: effectiveT,
+            ),
+          );
+      }
+    }
+    return MorphFrame(shapePath: shapePath, crossFades: crossFades);
+  }
+
+  double _pulseScale(double t) {
+    return _idlePulseAmount == 0.0
+        ? 1.0
+        : 1.0 + _idlePulseAmount * math.sin(math.pi * t);
+  }
+
+  // Positions a glyph outline at [x] (its horizontal offset within the
+  // string), scaling it by [scale] around its own bounding-box center — the
+  // "breathing" pulse (see [MorphOptions.idlePulseAmount]) applied on top
+  // of the plain translation every glyph already gets.
+  static ui.Path _positionedGlyphPath(ui.Path path, double x, double scale) {
+    if (scale == 1.0) {
+      return ui.Path()..addPath(path, ui.Offset(x, 0));
+    }
+    final ui.Offset center = path.getBounds().center;
+    final double tx = center.dx * (1 - scale) + x;
+    final double ty = center.dy * (1 - scale);
+    // Column-major 4x4 affine matrix: scale about (center.dx, center.dy),
+    // then translate by (x, 0).
+    final Float64List matrix = Float64List.fromList(<double>[
+      scale,
+      0,
+      0,
+      0,
+      0,
+      scale,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      tx,
+      ty,
+      0,
+      1,
+    ]);
+    return path.transform(matrix);
+  }
+
+  static _Slot _buildSlot(
+    _AlignOp op,
+    List<GlyphPathResult> fromGlyphs,
+    List<GlyphPathResult> toGlyphs,
+    MorphStyle style,
+    MorphOptions options,
+    (double, double) window,
+    int slotIndex,
+  ) {
+    PathMorph morphOf(GlyphPathResult from, GlyphPathResult to) {
+      return PathMorph(
+        from: from.contours,
+        to: to.contours,
+        holeAreaRatioThreshold: options.holeAreaRatioThreshold,
+        contourTimingOffset: options.contourTimingOffset,
+        useAreaCorrectedPop: options.useAreaCorrectedPop,
+        selfWobbleDetour: options.selfWobbleDetour,
+        // Each glyph gets its own PathMorph, which would otherwise all
+        // draw the identical "first" wobble lobe count/phase from a
+        // freshly-seeded Random — offsetting by the slot's position
+        // gives different letters different wobbles while staying
+        // reproducible for a given seed.
+        selfWobbleSeed: options.selfWobbleSeed ^ (slotIndex * 0x9e3779b1),
+      );
+    }
+
+    switch (op) {
+      case _MatchOp(:final int fromIndex, :final int toIndex):
+        final GlyphPathResult f = fromGlyphs[fromIndex];
+        final GlyphPathResult t = toGlyphs[toIndex];
+        if (style == MorphStyle.crossFade) {
+          return _Slot.crossFade(f, t, window);
+        }
+        final PathMorph morph = morphOf(f, t);
+        final bool crossFade =
+            style == MorphStyle.auto &&
+            morph.unmatchedFraction > options.dissimilarityThreshold;
+        return crossFade
+            ? _Slot.crossFade(f, t, window)
+            : _Slot.shape(morph, f.positionX, t.positionX, window);
+
+      case _DeleteOp(:final int fromIndex):
+        final GlyphPathResult f = fromGlyphs[fromIndex];
+        final GlyphPathResult empty = _emptyGlyphAt(f.positionX);
+        // Insert/delete slots have no second real shape to fade against, so
+        // they always shape-morph (grow/shrink from a point) unless the
+        // caller explicitly asked for a whole-text cross-fade, in which
+        // case that degenerates into a plain fade-out — still correct.
+        return style == MorphStyle.crossFade
+            ? _Slot.crossFade(f, empty, window)
+            : _Slot.shape(morphOf(f, empty), f.positionX, f.positionX, window);
+
+      case _InsertOp(:final int toIndex):
+        final GlyphPathResult t = toGlyphs[toIndex];
+        final GlyphPathResult empty = _emptyGlyphAt(t.positionX);
+        return style == MorphStyle.crossFade
+            ? _Slot.crossFade(empty, t, window)
+            : _Slot.shape(morphOf(empty, t), t.positionX, t.positionX, window);
+    }
+  }
+
+  static (double, double) _staggerWindow(
+    int index,
+    int slotCount,
+    double stagger,
+    Curve staggerCurve,
+  ) {
+    if (stagger == 0) return (0.0, 1.0);
+    final double positionFraction = slotCount <= 1
+        ? 0.0
+        : index / (slotCount - 1);
+    final double curved = staggerCurve.transform(positionFraction);
+    final double begin = curved * stagger;
+    final double end = 1.0 - (1.0 - curved) * stagger;
+    return (begin, end);
+  }
+
+  static List<_AlignOp> _byIndexAlignment(int fromLength, int toLength) {
+    final int matched = math.min(fromLength, toLength);
+    return <_AlignOp>[
+      for (int i = 0; i < matched; i++) _MatchOp(i, i),
+      for (int i = matched; i < fromLength; i++) _DeleteOp(i),
+      for (int i = matched; i < toLength; i++) _InsertOp(i),
+    ];
+  }
+
+  /// Aligns [fromGlyphs] with [toGlyphs] by minimizing the number of
+  /// inserted/deleted glyphs — pairing a glyph from each side (however
+  /// dissimilar) is always free to consider as an alternative to deleting
+  /// one and inserting the other, so this is never worse than
+  /// [_byIndexAlignment]'s pop count for the same pair of strings (always
+  /// pairing positionally, i.e. what [_byIndexAlignment] does, is always
+  /// one of the alignments this search considers). Among alignments tied
+  /// for the fewest pops, prefers the one pairing the most glyphs with
+  /// identical [GlyphPathResult.sourceText], so recognizably-unchanged
+  /// characters stay in place (or slide, if reflowed) instead of morphing
+  /// into something else.
+  ///
+  /// This is the classic edit-distance dynamic-programming table (insert,
+  /// delete, and pair/substitute), just scored by `(pop count, real-match
+  /// count)` instead of a single cost — an O(n·m) table, fine for the
+  /// short strings text UI typically morphs between.
+  static List<_AlignOp> _diffAlignment(
+    List<GlyphPathResult> fromGlyphs,
+    List<GlyphPathResult> toGlyphs,
+  ) {
+    final List<String> a = <String>[
+      for (final GlyphPathResult g in fromGlyphs) g.sourceText,
+    ];
+    final List<String> b = <String>[
+      for (final GlyphPathResult g in toGlyphs) g.sourceText,
+    ];
+    final int n = a.length;
+    final int m = b.length;
+
+    // dp[i][j] = (pops, matches) of the best alignment of a[i:] with b[j:].
+    final List<List<(int, int)>> dp = List<List<(int, int)>>.generate(
+      n + 1,
+      (int _) => List<(int, int)>.filled(m + 1, (0, 0)),
+    );
+    for (int i = n; i >= 0; i--) {
+      for (int j = m; j >= 0; j--) {
+        if (i == n && j == m) continue; // leave the (0, 0) base case.
+        (int, int)? best;
+        if (i < n && j < m) {
+          final (int pops, int matches) = dp[i + 1][j + 1];
+          best = (pops, matches + (a[i] == b[j] ? 1 : 0));
+        }
+        if (i < n) {
+          final (int pops, int matches) = dp[i + 1][j];
+          best = _preferAlignmentScore(best, (pops + 1, matches));
+        }
+        if (j < m) {
+          final (int pops, int matches) = dp[i][j + 1];
+          best = _preferAlignmentScore(best, (pops + 1, matches));
+        }
+        dp[i][j] = best!;
+      }
+    }
+
+    final List<_AlignOp> ops = <_AlignOp>[];
+    int i = 0;
+    int j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m) {
+        final (int pops, int matches) = dp[i + 1][j + 1];
+        final (int, int) pairScore = (pops, matches + (a[i] == b[j] ? 1 : 0));
+        if (dp[i][j] == pairScore) {
+          ops.add(_MatchOp(i, j));
+          i++;
+          j++;
+          continue;
+        }
+      }
+      if (i < n) {
+        final (int pops, int matches) = dp[i + 1][j];
+        if (dp[i][j] == (pops + 1, matches)) {
+          ops.add(_DeleteOp(i));
+          i++;
+          continue;
+        }
+      }
+      ops.add(_InsertOp(j));
+      j++;
+    }
+    return ops;
+  }
+
+  // Prefers fewer pops, breaking ties by more real matches.
+  static (int, int) _preferAlignmentScore(
+    (int, int)? current,
+    (int, int) candidate,
+  ) {
+    if (current == null) return candidate;
+    if (candidate.$1 != current.$1) {
+      return candidate.$1 < current.$1 ? candidate : current;
+    }
+    return candidate.$2 > current.$2 ? candidate : current;
   }
 
   static GlyphPathResult _emptyGlyphAt(double positionX) {
@@ -119,13 +528,85 @@ class TextMorph {
   static double _lerp(double a, double b, double t) => a + (b - a) * t;
 }
 
-class _PositionedGlyphMorph {
-  const _PositionedGlyphMorph({
-    required this.morph,
+/// One glyph-pairing decision produced by alignment: a real correspondence
+/// between a "from" and a "to" glyph, or a one-sided insert/delete.
+sealed class _AlignOp {
+  const _AlignOp();
+}
+
+class _MatchOp extends _AlignOp {
+  const _MatchOp(this.fromIndex, this.toIndex);
+  final int fromIndex;
+  final int toIndex;
+}
+
+class _DeleteOp extends _AlignOp {
+  const _DeleteOp(this.fromIndex);
+  final int fromIndex;
+}
+
+class _InsertOp extends _AlignOp {
+  const _InsertOp(this.toIndex);
+  final int toIndex;
+}
+
+enum _RenderMode { shape, crossFade }
+
+class _Slot {
+  const _Slot._({
+    required this.mode,
     required this.fromX,
     required this.toX,
+    required this.windowBegin,
+    required this.windowEnd,
+    this.morph,
+    this.fromStaticPath,
+    this.toStaticPath,
   });
-  final GlyphMorph morph;
+
+  factory _Slot.shape(
+    PathMorph morph,
+    double fromX,
+    double toX,
+    (double, double) window,
+  ) {
+    return _Slot._(
+      mode: _RenderMode.shape,
+      morph: morph,
+      fromX: fromX,
+      toX: toX,
+      windowBegin: window.$1,
+      windowEnd: window.$2,
+    );
+  }
+
+  factory _Slot.crossFade(
+    GlyphPathResult from,
+    GlyphPathResult to,
+    (double, double) window,
+  ) {
+    return _Slot._(
+      mode: _RenderMode.crossFade,
+      fromStaticPath: pathForContours(from.contours),
+      toStaticPath: pathForContours(to.contours),
+      fromX: from.positionX,
+      toX: to.positionX,
+      windowBegin: window.$1,
+      windowEnd: window.$2,
+    );
+  }
+
+  final _RenderMode mode;
+  final PathMorph? morph;
+  final ui.Path? fromStaticPath;
+  final ui.Path? toStaticPath;
   final double fromX;
   final double toX;
+  final double windowBegin;
+  final double windowEnd;
+
+  double windowed(double t) {
+    if (windowEnd <= windowBegin) return t < windowBegin ? 0.0 : 1.0;
+    return ((t - windowBegin) / (windowEnd - windowBegin)).clamp(0.0, 1.0);
+  }
 }
