@@ -67,16 +67,50 @@ class PathMorph {
 
   /// Returns the interpolated outline at `t`, where `t = 0` reproduces the
   /// `from` contours and `t = 1` reproduces the `to` contours.
+  ///
+  /// Solid contours and hole contours are composited via true geometric
+  /// subtraction (solids minus holes — see [_solidsMinusHoles]) rather than
+  /// thrown into one nonzero-fill path together. A hole normalized to the
+  /// same vertex count and interpolated independently from its enclosing
+  /// solid isn't guaranteed to stay fully nested inside that solid's own,
+  /// separately-interpolated silhouette at every `t` — e.g. under
+  /// `GlyphAlignment.wholePath`, an unmatched hole (no counterpart on the
+  /// other side) grows/shrinks on its own schedule while its enclosing
+  /// solid might be mid-morph into a very differently-shaped, differently
+  /// paced target. Wherever the hole pokes outside the solid's *current*
+  /// shape, nonzero-fill has nothing there to cancel it against, so that
+  /// sliver renders as ordinary fill — a hole floating free in space,
+  /// looking like a stray filled patch. Subtracting the holes' actual
+  /// current shape from the solids' actual current shape has no such
+  /// failure mode: wherever they don't overlap, subtraction simply
+  /// contributes nothing, exactly as it should.
   ui.Path pathAt(double t) {
-    final List<Contour> contours = <Contour>[
-      for (final _ContourPair pair in _pairs)
-        _contourAt(
-          pair,
-          _windowedT(t, pair.group, _contourTimingOffset),
-          _useAreaCorrectedPop,
-        ),
-    ];
-    return pathForContours(contours);
+    final List<Contour> solidContours = <Contour>[];
+    final List<Contour> holeContours = <Contour>[];
+    for (final _ContourPair pair in _pairs) {
+      final Contour contour = _contourAt(
+        pair,
+        _windowedT(t, pair.group, _contourTimingOffset),
+        _useAreaCorrectedPop,
+      );
+      (pair.group == _PairGroup.hole ? holeContours : solidContours).add(
+        contour,
+      );
+    }
+    return _solidsMinusHoles(solidContours, holeContours);
+  }
+
+  /// Composites [solidContours] and [holeContours] via true geometric
+  /// subtraction — see [pathAt] for why this, and not one nonzero-fill path
+  /// built from every contour together, is required for correctness.
+  static ui.Path _solidsMinusHoles(
+    List<Contour> solidContours,
+    List<Contour> holeContours,
+  ) {
+    final ui.Path solidsPath = pathForContours(solidContours);
+    if (holeContours.isEmpty) return solidsPath;
+    final ui.Path holesPath = pathForContours(holeContours);
+    return ui.Path.combine(ui.PathOperation.difference, solidsPath, holesPath);
   }
 
   static double _windowedT(double t, _PairGroup group, double offset) {

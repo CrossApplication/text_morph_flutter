@@ -55,6 +55,18 @@ enum GlyphAlignment {
   /// and [MorphStyle.auto]'s [MorphOptions.dissimilarityThreshold] check
   /// applies to the whole string as a single decision rather than per
   /// glyph.
+  ///
+  /// When forced into [MorphStyle.shape] for a pair of very dissimilar
+  /// strings (e.g. a long word morphing into a single simple shape), almost
+  /// every contour ends up unmatched and independently growing/shrinking to
+  /// a point — including holes/counters whose enclosing solid shape is
+  /// itself mid-morph into a very different, differently-paced target.
+  /// [PathMorph] composites solids and holes via true geometric
+  /// subtraction rather than nonzero-fill winding, so a hole that
+  /// temporarily doesn't line up with its enclosing solid's current shape
+  /// still renders correctly — no stray filled patch — wherever the two
+  /// don't overlap; see `PathMorph.pathAt` for why that distinction
+  /// matters.
   wholePath,
 }
 

@@ -268,6 +268,84 @@ void main() {
       );
     });
 
+    test('a hole with no counterpart never renders as a stray filled patch '
+        'once its enclosing solid has moved away from it (regression: '
+        '"a"/"p"-style counters looked briefly filled in under '
+        'GlyphAlignment.wholePath when morphing into a spatially distant, '
+        'dissimilar shape)', () {
+      // "from" is an "a"-like glyph: an outer solid with a real nested
+      // hole. "to" is a single, spatially *distant* solid (standing in for
+      // an unrelated shape, e.g. a star far across the canvas) — the only
+      // solid on either side, so it matches the outer directly and travels
+      // there, leaving the hole (which has no "to" counterpart) to shrink
+      // in place instead.
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 20, 20),
+        _holeSquareContour(5, 5, 15, 15),
+      ];
+      final List<Contour> to = <Contour>[_squareContour(1000, 1000, 1020, 1020)];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      // By t=0.5 the hole has only shrunk ~29% around its own static
+      // centroid (10, 10) — shrinking uses an area-corrected ease — while
+      // the outer solid has already linearly traveled halfway towards the
+      // far-away target and no longer covers this point at all. Naively
+      // combining every contour into one nonzero-fill path would leave the
+      // hole's opposite-winding contour exposed with nothing to cancel it
+      // against, rendering solid fill instead of a hole; compositing via
+      // true solids-minus-holes subtraction has no such gap.
+      expect(
+        morph.pathAt(0.5).contains(const ui.Offset(10, 10)),
+        isFalse,
+        reason:
+            'the departed solid no longer covers this point, so nothing '
+            'should render here regardless of where the leftover hole sits',
+      );
+    });
+
+    test('a hole growing on its own schedule never renders as a stray '
+        'filled patch beyond its enclosing solid\'s *current*, still-morphing '
+        'shape (regression: a hole outrunning a solid that is mid-morph '
+        'into a very differently-shaped, differently-paced target — the '
+        '"star" -> "a" case)', () {
+      // "from" is a small, hole-free solid (standing in for a shape like a
+      // star, with no counter of its own). "to" is an "a"-like glyph: a
+      // much bigger outer solid with a real nested hole. The one solid on
+      // each side matches and grows steadily (linear lerp); the hole has no
+      // "from" counterpart, so it grows independently on an area-corrected
+      // (faster-starting) schedule of its own — outpacing the solid's own
+      // growth early on.
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 4, 4)];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 20, 20),
+        _holeSquareContour(5, 5, 15, 15),
+      ];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      // At t=0.3 the solid has only linearly grown to (0,0)-(8.8,8.8), but
+      // the hole — sqrt-eased — has already grown to roughly
+      // (7.26,7.26)-(12.74,12.74), well beyond the solid's current extent.
+      // Naive nonzero-fill would render the hole's overhang (including the
+      // shared center point (10, 10)) as stray solid fill, since nothing
+      // there cancels it; true subtraction renders nothing outside the
+      // solid's actual current shape, no matter how far the hole outpaces
+      // it.
+      expect(
+        morph.pathAt(0.3).contains(const ui.Offset(10, 10)),
+        isFalse,
+        reason:
+            "the hole has grown past the solid's current extent here, so "
+            'nothing should render at a point the solid hasn\'t reached yet',
+      );
+      // Sanity check: well inside the solid's current extent and outside
+      // the hole's, this point must still render as ordinary solid fill.
+      expect(
+        morph.pathAt(0.3).contains(const ui.Offset(2, 2)),
+        isTrue,
+        reason: 'inside the solid\'s current shape, untouched by the hole',
+      );
+    });
+
     test('selfWobbleDetour makes an otherwise-static matched pair pass '
         'through a genuinely different, wavy shape at the midpoint, then '
         'settle exactly at both ends', () {

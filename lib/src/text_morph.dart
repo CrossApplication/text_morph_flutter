@@ -243,7 +243,7 @@ class TextMorph {
   /// cross-fade-aware result.
   ui.Path pathAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    final ui.Path path = ui.Path();
+    ui.Path path = ui.Path();
     for (final _Slot slot in _slots) {
       final double effectiveT = slot.windowed(t);
       final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
@@ -252,19 +252,27 @@ class TextMorph {
         _RenderMode.crossFade =>
           effectiveT < 0.5 ? slot.fromStaticPath! : slot.toStaticPath!,
       };
-      path.addPath(
+      path = _unionInto(
+        path,
         _positionedGlyphPath(glyphPath, x, _pulseScale(effectiveT)),
-        ui.Offset.zero,
       );
     }
     return path;
+  }
+
+  // Merges [positioned] into [path] via a true boolean union rather than
+  // `Path.addPath` — see `_positionedGlyphPath`'s doc for why: a glyph path
+  // composited with `PathOperation.difference` only keeps its holes once
+  // it's spliced into a sibling path the same way, via another boolean op.
+  static ui.Path _unionInto(ui.Path path, ui.Path positioned) {
+    return ui.Path.combine(ui.PathOperation.union, path, positioned);
   }
 
   /// Returns the interpolated frame at `t`, separating shape-morph geometry
   /// from cross-fade glyphs so both can be rendered correctly.
   MorphFrame frameAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    final ui.Path shapePath = ui.Path();
+    ui.Path shapePath = ui.Path();
     final List<CrossFadeGlyph> crossFades = <CrossFadeGlyph>[];
     for (final _Slot slot in _slots) {
       final double effectiveT = slot.windowed(t);
@@ -272,9 +280,9 @@ class TextMorph {
       final double scale = _pulseScale(effectiveT);
       switch (slot.mode) {
         case _RenderMode.shape:
-          shapePath.addPath(
+          shapePath = _unionInto(
+            shapePath,
             _positionedGlyphPath(slot.morph!.pathAt(effectiveT), x, scale),
-            ui.Offset.zero,
           );
         case _RenderMode.crossFade:
           crossFades.add(
@@ -299,10 +307,18 @@ class TextMorph {
   // string), scaling it by [scale] around its own bounding-box center — the
   // "breathing" pulse (see [MorphOptions.idlePulseAmount]) applied on top
   // of the plain translation every glyph already gets.
+  //
+  // Always goes through `Path.transform` (never `Path.addPath`, even for the
+  // plain-translation `scale == 1.0` case — the matrix below reduces to an
+  // exact translation there): a glyph path composited via
+  // `PathOperation.difference` (see `PathMorph.pathAt`) only renders its
+  // holes correctly as long as its verbs are read back with the fill
+  // resolution that produced it. `addPath` instead splices those verbs into
+  // a separate path merely sharing the *default* nonzero fill type, which
+  // silently drops that resolution — turning a correctly-cut hole back into
+  // solid fill. `transform` re-maps the same verbs in place without ever
+  // rebuilding the path from scratch, so the already-resolved fill survives.
   static ui.Path _positionedGlyphPath(ui.Path path, double x, double scale) {
-    if (scale == 1.0) {
-      return ui.Path()..addPath(path, ui.Offset(x, 0));
-    }
     final ui.Offset center = path.getBounds().center;
     final double tx = center.dx * (1 - scale) + x;
     final double ty = center.dy * (1 - scale);
