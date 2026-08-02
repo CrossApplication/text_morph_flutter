@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `PathMorph.contoursAt` and `TextMorph.currentGlyphsAt`, letting an
   in-progress morph's exact current shape be snapshotted and reused as a new
   `MorphSource`.
+- `MorphOptions` value equality (`==`/`hashCode`).
 
 ### Fixed
 
@@ -24,6 +25,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the current transition finishes — now continues smoothly from the actual
   on-screen shape instead of snapping to whichever endpoint was already
   fully resolved.
+- `MorphingText` no longer discards an in-progress transition just because a
+  freshly-constructed (but value-equal) `MorphOptions` instance landed
+  mid-flight — `MorphOptions` previously had no `==`, so every such instance
+  compared unequal to the last one and forced a snap to the destination
+  shape.
 
 ### Changed
 

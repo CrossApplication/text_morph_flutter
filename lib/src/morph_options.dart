@@ -193,4 +193,39 @@ class MorphOptions {
   /// across repeated transitions instead of replaying the same one every
   /// time.
   final int selfWobbleSeed;
+
+  /// Value equality by every field, so [MorphingText] can tell whether a
+  /// freshly-constructed `MorphOptions` (the common case — a caller with,
+  /// say, slider-driven values can't build a `const` instance, and would
+  /// otherwise rebuild every time this widget's *parent* rebuilds for any
+  /// unrelated reason) actually differs from the one it's already
+  /// displaying, the same way [TextSource] does for `target`.
+  @override
+  bool operator ==(Object other) {
+    return other is MorphOptions &&
+        other.staggerCurve == staggerCurve &&
+        other.contourTimingOffset == contourTimingOffset &&
+        other.holeAreaRatioThreshold == holeAreaRatioThreshold &&
+        other.dissimilarityThreshold == dissimilarityThreshold &&
+        other.lengthMismatchFallback == lengthMismatchFallback &&
+        other.useAreaCorrectedPop == useAreaCorrectedPop &&
+        other.alignment == alignment &&
+        other.idlePulseAmount == idlePulseAmount &&
+        other.selfWobbleDetour == selfWobbleDetour &&
+        other.selfWobbleSeed == selfWobbleSeed;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    staggerCurve,
+    contourTimingOffset,
+    holeAreaRatioThreshold,
+    dissimilarityThreshold,
+    lengthMismatchFallback,
+    useAreaCorrectedPop,
+    alignment,
+    idlePulseAmount,
+    selfWobbleDetour,
+    selfWobbleSeed,
+  );
 }
