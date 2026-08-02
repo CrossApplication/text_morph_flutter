@@ -1,0 +1,101 @@
+# text_morph_flutter
+
+Shape-level text morphing for Flutter: instead of cross-fading, `MorphingText`
+animates one string's glyph *outlines* into another's (or into an arbitrary
+vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
+
+> **Status: experimental.** This package lives inside the
+> `glyph_path_flutter` repository (see
+> [Known limitations](#known-limitations) below) and hasn't been published
+> to pub.dev.
+
+## Quick start
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:glyph_path/glyph_path.dart';
+import 'package:text_morph_flutter/text_morph_flutter.dart';
+
+class Example extends StatefulWidget {
+  const Example({super.key, required this.font});
+  final Font font;
+
+  @override
+  State<Example> createState() => _ExampleState();
+}
+
+class _ExampleState extends State<Example> {
+  String _text = 'Hello';
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => setState(() => _text = _text == 'Hello' ? 'World' : 'Hello'),
+      child: SizedBox(
+        width: 300,
+        height: 120,
+        child: MorphingText(
+          font: widget.font,
+          target: TextSource(font: widget.font, text: _text),
+          fontSize: 64,
+        ),
+      ),
+    );
+  }
+}
+```
+
+`font` is a `glyph_path` `Font` — parse one once (e.g. from a loaded font
+asset's bytes via `Font.parse`) and reuse it; see `glyph_path`'s own docs for
+details on loading fonts.
+
+Changing `target` (here, via `setState`) triggers the morph animation
+automatically — `MorphingText` diffs the new `target` against what's
+currently displayed and animates between them.
+
+## Key concepts
+
+- **`MorphSource`** — a morph endpoint. `target` (and, implicitly, whatever
+  was displayed before it) is one. Two implementations ship today:
+  - **`TextSource`** — renders a string in a `Font`.
+  - **`ShapeSource`** — renders an arbitrary vector shape (a list of
+    `glyph_path` `Contour`s, e.g. parsed from SVG path data or built by hand)
+    fitted to the surrounding text's size. `target` can switch between
+    `TextSource` and `ShapeSource` freely — morphing text into a shape and
+    back uses the exact same mechanism as morphing text into different text.
+- **`MorphOptions`** — tuning knobs layered under `MorphStyle`: how glyphs
+  from the two strings are paired when they don't correspond one-to-one
+  (`GlyphAlignment`), an idle "pulse" or non-affine "wobble" detour to give
+  even an unchanged glyph some motion, hole/counter timing, and more — see
+  the class's own doc comments for each field.
+- **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
+  engine `MorphingText` is built on, exported for callers who want to drive
+  their own `CustomPainter` instead of using the widget directly.
+
+See the `example/text_morph_demo` app for a fuller demo (presets, alignment
+modes, idle pulse / wobble sliders, shape morphing).
+
+## Known limitations
+
+- **Single line, centered, LTR only.** `MorphingText` lays out and centers a
+  single line of text; there's no line wrapping, `TextAlign`, or
+  right-to-left/bidi support. Multi-line or RTL text needs a different
+  widget built around the same `TextMorph`/`PathMorph` geometry layer.
+- **No built-in accessibility beyond a text label.** `MorphingText` exposes
+  its current `target`'s text as a `Semantics` label (so a screen reader
+  reads the string, same as it would for equivalent plain text), but a
+  `ShapeSource` target has no text to expose and so has no label.
+- **Performance scales with contour/vertex count, with no caching.** Every
+  frame re-runs the shape's path-boolean compositing from scratch; this is
+  comfortably fast for the short strings and moderate shape complexity
+  typical UI text/icon morphs involve, but a very long `GlyphAlignment
+  .wholePath` string or a very high-vertex-count `ShapeSource` has no
+  incremental-update path to fall back on. See `PathMorph`/`TextMorph`'s
+  own doc comments for the specific costs.
+- **Package structure.** `pubspec.yaml` depends on `glyph_path_flutter` via a
+  relative `path: ../../`, so this package currently only works checked out
+  inside the `glyph_path_flutter` repository. Publishing it independently
+  (e.g. to pub.dev) would need that dependency resolved first.
+
+See `doc/ARCHITECTURE_REVIEW.md` for a more detailed design/architecture
+walkthrough, including the history behind these limitations.

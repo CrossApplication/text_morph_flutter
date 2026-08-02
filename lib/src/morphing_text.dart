@@ -190,20 +190,29 @@ class _MorphingTextState extends State<MorphingText>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _curved,
-      builder: (BuildContext context, Widget? child) {
-        return CustomPaint(
-          size: Size.infinite,
-          painter: _MorphingTextPainter(
-            morph: _morph,
-            t: _curved.value,
-            color: widget.color,
-            ascender: _ascender,
-            descender: _descender,
-          ),
-        );
-      },
+    // `MorphingText` paints pure vector geometry via `CustomPaint`, which
+    // contributes nothing to the semantics tree on its own — a screen
+    // reader would see this string-shaped widget as empty space. `target`'s
+    // own label (e.g. a `TextSource`'s string; `null` for a `ShapeSource`,
+    // which has no natural text description) fills that gap.
+    return Semantics(
+      label: widget.target.semanticLabel,
+      container: true,
+      child: AnimatedBuilder(
+        animation: _curved,
+        builder: (BuildContext context, Widget? child) {
+          return CustomPaint(
+            size: Size.infinite,
+            painter: _MorphingTextPainter(
+              morph: _morph,
+              t: _curved.value,
+              color: widget.color,
+              ascender: _ascender,
+              descender: _descender,
+            ),
+          );
+        },
+      ),
     );
   }
 }

@@ -15,10 +15,12 @@ import 'contour_ops.dart';
 ///
 /// Contours are matched within their own "role" group — solid shapes with
 /// solid shapes, holes/counters with holes/counters, determined by nesting
-/// and winding (see [_classifyHoles]) — then normalized to the same vertex
-/// count and aligned for cyclic start vertex; see [alignContourPair].
-/// Contours with no counterpart in their role group collapse to/from their
-/// own centroid rather than being dropped abruptly.
+/// and winding (see [_classifyHoles]) — then paired by centroid/area
+/// proximity within that group (see [_matchByProximity]) rather than by
+/// area rank alone, then normalized to the same vertex count and aligned
+/// for cyclic start vertex; see [alignContourPair]. Contours with no
+/// counterpart in their role group collapse to/from their own centroid
+/// rather than being dropped abruptly.
 ///
 /// [from] and [to] can be a single glyph's contours, or every contour of an
 /// entire string flattened together (with each glyph's position already
@@ -27,9 +29,11 @@ import 'contour_ops.dart';
 ///
 /// ### Performance
 ///
-/// Pairing/alignment (`_classifyHoles`'s nesting test, `findBestRotation`'s
-/// vertex-correspondence search) happens once, in the constructor, and costs
-/// up to O(n²) in the number of contours/vertices involved. [pathAt] itself
+/// Pairing/alignment (`_classifyHoles`'s nesting test, `_matchByProximity`'s
+/// greedy nearest-neighbor search, `findBestRotation`'s vertex-correspondence
+/// search) happens once, in the constructor, and costs up to O(n³) in the
+/// number of contours in a role group (dominated by `_matchByProximity`;
+/// the others are O(n²)). [pathAt] itself
 /// is called every animation frame and, whenever any hole contour is present,
 /// performs a real Skia path-boolean subtraction (`ui.PathOperation
 /// .difference`) — not a cheap operation. Both costs scale with contour/
@@ -368,18 +372,26 @@ class PathMorph {
     double selfWobbleDetour,
     math.Random wobbleRandom,
   ) {
-    final int matched = math.min(fromGroup.length, toGroup.length);
     final List<_ContourPair> pairs = <_ContourPair>[];
+    final ({
+      List<(int, int)> matchedIndices,
+      List<int> unmatchedFrom,
+      List<int> unmatchedTo,
+    })
+    match = _matchByProximity(fromGroup, toGroup);
 
-    for (int i = 0; i < matched; i++) {
-      final CubicContour a = cubicContourFromContour(fromGroup[i]);
-      final CubicContour b = cubicContourFromContour(toGroup[i]);
-      final (CubicContour alignedA, CubicContour alignedB) = alignContourPair(
+    for (final (int fromIndex, int toIndex) in match.matchedIndices) {
+      final CubicContour a = cubicContourFromContour(fromGroup[fromIndex]);
+      final CubicContour b = cubicContourFromContour(toGroup[toIndex]);
+      var (CubicContour alignedA, CubicContour alignedB) = alignContourPair(
         a: a,
-        windingA: fromGroup[i].winding,
+        windingA: fromGroup[fromIndex].winding,
         b: b,
-        windingB: toGroup[i].winding,
+        windingB: toGroup[toIndex].winding,
       );
+      if (selfWobbleDetour != 0) {
+        (alignedA, alignedB) = _densifyForWobble(alignedA, alignedB);
+      }
       pairs.add(
         _ContourPair(
           alignedA,
@@ -397,7 +409,7 @@ class PathMorph {
     }
 
     // Leftover "from" contours have no counterpart: shrink to their centroid.
-    for (int i = matched; i < fromGroup.length; i++) {
+    for (final int i in match.unmatchedFrom) {
       final CubicContour a = cubicContourFromContour(fromGroup[i]);
       pairs.add(
         _ContourPair(
@@ -410,7 +422,7 @@ class PathMorph {
     }
 
     // Leftover "to" contours have no counterpart: grow from their centroid.
-    for (int i = matched; i < toGroup.length; i++) {
+    for (final int i in match.unmatchedTo) {
       final CubicContour b = cubicContourFromContour(toGroup[i]);
       pairs.add(
         _ContourPair(
@@ -423,6 +435,155 @@ class PathMorph {
     }
 
     return pairs;
+  }
+
+  /// Matches [fromGroup] against [toGroup] within one role group by
+  /// minimizing a cost combining centroid distance and area difference,
+  /// rather than assuming the *n*-th largest contour on one side always
+  /// corresponds to the *n*-th largest on the other. A string with several
+  /// similar-area letters (e.g. round lowercase letters) has many
+  /// area-rank ties; pairing strictly by rank can pick a distant,
+  /// dissimilar contour over a much closer/more similar one that merely
+  /// has a slightly different area rank (see ARCHITECTURE_REVIEW.md #7).
+  ///
+  /// Greedy nearest-neighbor: repeatedly pairs off the single cheapest
+  /// remaining (from, to) candidate until one side runs out. Not globally
+  /// optimal (an assignment-problem solver like the Hungarian algorithm
+  /// would be), but a large improvement over pure area rank at a
+  /// comparable one-time, not-per-frame construction cost — O(min(m, n) *
+  /// m * n) for a role group of size m/n, the same order as the
+  /// [_classifyHoles]/[findBestRotation] passes it runs alongside.
+  static ({
+    List<(int, int)> matchedIndices,
+    List<int> unmatchedFrom,
+    List<int> unmatchedTo,
+  })
+  _matchByProximity(List<Contour> fromGroup, List<Contour> toGroup) {
+    final int m = fromGroup.length;
+    final int n = toGroup.length;
+    if (m == 0 || n == 0) {
+      return (
+        matchedIndices: const <(int, int)>[],
+        unmatchedFrom: List<int>.generate(m, (int i) => i),
+        unmatchedTo: List<int>.generate(n, (int i) => i),
+      );
+    }
+
+    final List<ui.Offset> fromCentroids = <ui.Offset>[
+      for (final Contour c in fromGroup) _centroidOf(c),
+    ];
+    final List<ui.Offset> toCentroids = <ui.Offset>[
+      for (final Contour c in toGroup) _centroidOf(c),
+    ];
+    final List<double> fromAreas = <double>[
+      for (final Contour c in fromGroup) c.signedArea.abs(),
+    ];
+    final List<double> toAreas = <double>[
+      for (final Contour c in toGroup) c.signedArea.abs(),
+    ];
+    // A length scale to make centroid distance (pixels) commensurate with
+    // area difference ratio (dimensionless): sqrt(area) is itself a
+    // length, so this falls out of the units rather than an arbitrary
+    // hand-picked weight.
+    final double largestArea = <double>[
+      ...fromAreas,
+      ...toAreas,
+    ].reduce(math.max);
+    final double scale = math.sqrt(math.max(largestArea, 1e-6));
+
+    final List<List<double>> cost = <List<double>>[
+      for (int i = 0; i < m; i++)
+        <double>[
+          for (int j = 0; j < n; j++)
+            _pairCost(
+              fromCentroids[i],
+              toCentroids[j],
+              fromAreas[i],
+              toAreas[j],
+              scale,
+            ),
+        ],
+    ];
+
+    final List<bool> fromUsed = List<bool>.filled(m, false);
+    final List<bool> toUsed = List<bool>.filled(n, false);
+    final List<(int, int)> matches = <(int, int)>[];
+    final int k = math.min(m, n);
+    for (int iter = 0; iter < k; iter++) {
+      double best = double.infinity;
+      int bestI = -1;
+      int bestJ = -1;
+      for (int i = 0; i < m; i++) {
+        if (fromUsed[i]) continue;
+        for (int j = 0; j < n; j++) {
+          if (toUsed[j]) continue;
+          if (cost[i][j] < best) {
+            best = cost[i][j];
+            bestI = i;
+            bestJ = j;
+          }
+        }
+      }
+      matches.add((bestI, bestJ));
+      fromUsed[bestI] = true;
+      toUsed[bestJ] = true;
+    }
+
+    return (
+      matchedIndices: matches,
+      unmatchedFrom: <int>[
+        for (int i = 0; i < m; i++)
+          if (!fromUsed[i]) i,
+      ],
+      unmatchedTo: <int>[
+        for (int j = 0; j < n; j++)
+          if (!toUsed[j]) j,
+      ],
+    );
+  }
+
+  static double _pairCost(
+    ui.Offset centroidA,
+    ui.Offset centroidB,
+    double areaA,
+    double areaB,
+    double scale,
+  ) {
+    final double distance = (centroidA - centroidB).distance / scale;
+    final double areaDiffRatio =
+        (areaA - areaB).abs() / math.max(math.max(areaA, areaB), 1e-9);
+    return distance + areaDiffRatio;
+  }
+
+  static ui.Offset _centroidOf(Contour c) =>
+      _averageOf(cubicContourFromContour(c).vertices);
+
+  // Minimum vertex density for the self-wobble detour's sampled sine wave
+  // — see ARCHITECTURE_REVIEW.md #8. `_maxWobbleLobes` matches
+  // `_buildDetour`'s `2 + wobbleRandom.nextInt(4)` draw (2..5);
+  // `_wobbleSamplesPerLobe` comfortably clears the sampling theorem's
+  // 2-samples-per-cycle floor for a visibly smooth wave.
+  static const int _maxWobbleLobes = 5;
+  static const int _wobbleSamplesPerLobe = 8;
+  static const int _minWobbleSegments = _maxWobbleLobes * _wobbleSamplesPerLobe;
+
+  /// Subdivides [alignedA]/[alignedB] further — equally, so they stay at
+  /// the same matched segment count — so there are enough vertices to
+  /// sample [wobbledContourAround]'s sine wave smoothly at any lobe count
+  /// [_buildDetour] might draw. Without this, a low-vertex shape (e.g. a
+  /// 4-vertex placeholder square, or a plain sans-serif glyph with few
+  /// on-curve points) aliases the wobble into a jagged, possibly
+  /// self-intersecting polygon instead of the smooth bulge/pinch the
+  /// non-affine detour is meant to trace (see ARCHITECTURE_REVIEW.md #8).
+  static (CubicContour, CubicContour) _densifyForWobble(
+    CubicContour alignedA,
+    CubicContour alignedB,
+  ) {
+    final int target = math.max(alignedA.segments.length, _minWobbleSegments);
+    return (
+      subdivideToCount(alignedA, target),
+      subdivideToCount(alignedB, target),
+    );
   }
 
   /// Builds the two-hop "self wobble" detour for a matched pair: [alignedA]

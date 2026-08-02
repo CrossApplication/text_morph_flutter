@@ -457,9 +457,27 @@ void main() {
         options: const MorphOptions(selfWobbleDetour: 0.3),
       );
 
-      // Exact endpoints are unaffected by the detour.
-      expect(withDetour.pathAt(0).getBounds(), plainDiff.pathAt(0).getBounds());
-      expect(withDetour.pathAt(1).getBounds(), plainDiff.pathAt(1).getBounds());
+      // Endpoints trace the same curve either way, but `withDetour`'s
+      // contours are subdivided to a much finer vertex density first (so
+      // the wobble's sine wave samples smoothly — see
+      // ARCHITECTURE_REVIEW.md #8), which shrinks Skia's control-point-based
+      // `getBounds()` box very slightly for genuinely curved glyphs like
+      // these (unlike a straight-edged shape, where subdivision leaves every
+      // extremum exactly where it was) — so "unaffected by the detour" is
+      // checked as "close to", not bit-identical.
+      const double epsilon = 0.5;
+      final ui.Rect withDetourStart = withDetour.pathAt(0).getBounds();
+      final ui.Rect plainDiffStart = plainDiff.pathAt(0).getBounds();
+      expect(withDetourStart.left, closeTo(plainDiffStart.left, epsilon));
+      expect(withDetourStart.top, closeTo(plainDiffStart.top, epsilon));
+      expect(withDetourStart.right, closeTo(plainDiffStart.right, epsilon));
+      expect(withDetourStart.bottom, closeTo(plainDiffStart.bottom, epsilon));
+      final ui.Rect withDetourEnd = withDetour.pathAt(1).getBounds();
+      final ui.Rect plainDiffEnd = plainDiff.pathAt(1).getBounds();
+      expect(withDetourEnd.left, closeTo(plainDiffEnd.left, epsilon));
+      expect(withDetourEnd.top, closeTo(plainDiffEnd.top, epsilon));
+      expect(withDetourEnd.right, closeTo(plainDiffEnd.right, epsilon));
+      expect(withDetourEnd.bottom, closeTo(plainDiffEnd.bottom, epsilon));
       // At the midpoint, "c"/"a"/"t" are bulging/pinching through their
       // wobble detour while plain diff leaves them frozen — a real,
       // visible difference.

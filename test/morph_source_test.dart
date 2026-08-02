@@ -49,6 +49,11 @@ void main() {
       );
     });
 
+    test('semanticLabel exposes the source text for MorphingText\'s '
+        'Semantics wrapper', () {
+      expect(TextSource(font: font, text: 'Hello').semanticLabel, 'Hello');
+    });
+
     test('TextMorph(font:from:to:) matches TextMorph.between with TextSource '
         'endpoints exactly (backward-compatible factory)', () {
       final TextMorph viaStrings = TextMorph(
@@ -209,6 +214,14 @@ void main() {
           reason: 'at t=$t the "a" counter must not render as solid fill',
         );
       }
+    });
+
+    test('semanticLabel is null, since an arbitrary shape has no natural '
+        'text description', () {
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(-25, -25, 25, 25),
+      ]);
+      expect(shape.semanticLabel, isNull);
     });
 
     test('a shape endpoint forces wholePath-style matching even when '

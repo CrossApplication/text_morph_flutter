@@ -412,6 +412,72 @@ void main() {
       );
     });
 
+    test('selfWobbleDetour subdivides low-vertex contours so the wobble '
+        'samples smoothly instead of aliasing into a jagged polygon '
+        '(regression, ARCHITECTURE_REVIEW.md #8)', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
+
+      final PathMorph detoured = PathMorph(
+        from: from,
+        to: to,
+        selfWobbleDetour: 1.0,
+      );
+      final PathMorph still = PathMorph(from: from, to: to);
+
+      // A plain 4-vertex square has 6 path commands (MoveTo + 4 CubicTo +
+      // ClosePath) once elevated to cubic segments. Enabling the wobble
+      // detour must densify the contour well beyond that so the wobble's
+      // sampled sine wave doesn't alias on a shape this coarse — far more
+      // than the undetoured version ever needs.
+      final List<Contour> detouredMid = detoured.contoursAt(0.5);
+      final List<Contour> stillMid = still.contoursAt(0.5);
+      expect(stillMid.single.commands.length, 6);
+      expect(detouredMid.single.commands.length, greaterThan(40));
+    });
+
+    test('pairs contours by centroid/area proximity, not area rank, when '
+        'rank and position disagree (regression, ARCHITECTURE_REVIEW.md '
+        '#7)', () {
+      // Two "letters" near x=0 and x=100. Areas are deliberately swapped
+      // relative to position: the x=0 pair's areas (100 -> 90) rank
+      // opposite to the x=100 pair's (90 -> 100). Pairing by area rank
+      // alone (old behavior) would pick the "from" square at x=0 against
+      // the "to" square at x=100 (both rank #1 by area) — flinging it
+      // clear across the canvas — instead of the square that's actually
+      // right next to it.
+      final double smallSide = math.sqrt(90);
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 10, 10), // area 100, near x=0.
+        _squareContour(100, 100, 100 + smallSide, 100 + smallSide), // area 90, near x=100.
+      ];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, smallSide, smallSide), // area 90, near x=0.
+        _squareContour(100, 100, 110, 110), // area 100, near x=100.
+      ];
+      final PathMorph morph = PathMorph(from: from, to: to);
+      final ui.Path mid = morph.pathAt(0.5);
+
+      expect(
+        mid.contains(const ui.Offset(5, 5)),
+        isTrue,
+        reason: 'the x=0 cluster morphs in place between its own two '
+            'nested squares',
+      );
+      expect(
+        mid.contains(const ui.Offset(105, 105)),
+        isTrue,
+        reason: 'the x=100 cluster morphs in place between its own two '
+            'nested squares',
+      );
+      expect(
+        mid.contains(const ui.Offset(55, 55)),
+        isFalse,
+        reason: 'no contour should be caught mid-flight crossing the '
+            'canvas between the two clusters',
+      );
+    });
+
     group('contoursAt', () {
       test('matches the geometry pathAt composites, at several t values', () {
         final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];

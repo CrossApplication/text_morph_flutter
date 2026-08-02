@@ -279,6 +279,22 @@ void main() {
     );
 
     testWidgets(
+      'exposes target text as a Semantics label, since CustomPaint alone '
+      'gives assistive technologies nothing to read (regression: see '
+      'ARCHITECTURE_REVIEW.md accessibility note)',
+      (WidgetTester tester) async {
+        final SemanticsHandle handle = tester.ensureSemantics();
+        await tester.pumpWidget(
+          buildApp(target: TextSource(font: font, text: 'Hello')),
+        );
+        await tester.pump();
+
+        expect(find.bySemanticsLabel('Hello'), findsOneWidget);
+        handle.dispose();
+      },
+    );
+
+    testWidgets(
       'a real target change while at rest still starts a fresh, '
       'non-interrupted transition from the previous target',
       (WidgetTester tester) async {

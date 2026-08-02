@@ -30,6 +30,15 @@ abstract class MorphSource {
   /// Internal to `text_morph_flutter`'s morph-building pipeline — not meant
   /// to be called directly by library users.
   List<GlyphPathResult> resolveElements(double fontSize);
+
+  /// A human-readable description of this source for assistive
+  /// technologies, used by [MorphingText] as its `Semantics.label` (see
+  /// ARCHITECTURE_REVIEW.md's accessibility note — [MorphingText] paints
+  /// pure vector geometry with no text run for a screen reader to pick up
+  /// on its own). `null` when a source has no natural text description —
+  /// e.g. a [ShapeSource], which is an arbitrary vector shape rather than a
+  /// piece of text.
+  String? get semanticLabel => null;
 }
 
 /// A morph endpoint rendering [text] in [font].
@@ -52,6 +61,9 @@ class TextSource extends MorphSource {
   List<GlyphPathResult> resolveElements(double fontSize) {
     return font.generateGlyphPaths(text, fontSize: fontSize).glyphs;
   }
+
+  @override
+  String? get semanticLabel => text;
 
   @override
   bool operator ==(Object other) =>
