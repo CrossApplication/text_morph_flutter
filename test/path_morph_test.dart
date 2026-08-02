@@ -411,5 +411,50 @@ void main() {
         reason: 'a different seed must draw a different lobe count/phase',
       );
     });
+
+    group('contoursAt', () {
+      test('matches the geometry pathAt composites, at several t values', () {
+        final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+        final List<Contour> to = <Contour>[_squareContour(5, 5, 15, 15)];
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+          expect(
+            pathForContours(morph.contoursAt(t)).getBounds(),
+            morph.pathAt(t).getBounds(),
+          );
+        }
+      });
+
+      test('seeds a brand-new PathMorph that continues from the exact '
+          'interrupted shape, instead of snapping back to either of the '
+          "original morph's own endpoints", () {
+        final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+        final List<Contour> to = <Contour>[_squareContour(20, 20, 30, 30)];
+        final PathMorph original = PathMorph(from: from, to: to);
+
+        const double interruptedAt = 0.4;
+        final List<Contour> snapshot = original.contoursAt(interruptedAt);
+        final ui.Rect snapshotBounds = pathForContours(snapshot).getBounds();
+
+        final List<Contour> further = <Contour>[_squareContour(40, 40, 50, 50)];
+        final PathMorph continued = PathMorph(from: snapshot, to: further);
+
+        // The new morph must start exactly where the interrupted one left
+        // off (this is the whole point of the snapshot)...
+        expect(continued.pathAt(0).getBounds(), snapshotBounds);
+        // ...and must NOT start from either of the original morph's own
+        // endpoints — that's the "snap to a fully-resolved endpoint" bug
+        // this mechanism exists to avoid.
+        expect(
+          continued.pathAt(0).getBounds() == original.pathAt(0).getBounds(),
+          isFalse,
+        );
+        expect(
+          continued.pathAt(0).getBounds() == original.pathAt(1).getBounds(),
+          isFalse,
+        );
+      });
+    });
   });
 }

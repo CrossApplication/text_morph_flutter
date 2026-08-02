@@ -83,6 +83,12 @@ class _MorphingTextState extends State<MorphingText>
   late CurvedAnimation _curved;
   late TextMorph _morph;
   late MorphSource _displayedTarget;
+  // The fontSize `_morph` was last built with — kept separately from
+  // `widget.fontSize` so a mid-transition snapshot (see
+  // `_InterpolatedSnapshot`) knows what scale its own geometry is in, even
+  // though by the time it's read `widget.fontSize` may already have moved
+  // on to a newer value.
+  late double _morphFontSize;
   late double _ascender;
   late double _descender;
 
@@ -97,6 +103,7 @@ class _MorphingTextState extends State<MorphingText>
     _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     _displayedTarget = widget.target;
     _morph = _buildMorph(from: widget.target, to: widget.target);
+    _morphFontSize = widget.fontSize;
     _updateMetrics();
   }
 
@@ -114,17 +121,45 @@ class _MorphingTextState extends State<MorphingText>
   @override
   void didUpdateWidget(covariant MorphingText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.target != _displayedTarget) {
-      _morph = _buildMorph(from: _displayedTarget, to: widget.target);
-      _displayedTarget = widget.target;
-      _updateMetrics();
-      _controller
-        ..duration = widget.duration
-        ..forward(from: 0);
-    } else if (widget.style != oldWidget.style ||
+    final bool targetChanged = widget.target != _displayedTarget;
+    // fontSize/font affect the geometry `_morph` bakes in (positions, glyph
+    // scale) just as much as target/style/stagger/options do, but weren't
+    // originally compared here at all — so changing only the font size left
+    // the displayed shape frozen at the old size until the next real
+    // transition. See ARCHITECTURE_REVIEW.md #1.
+    final bool metricsChanged =
+        widget.fontSize != oldWidget.fontSize || widget.font != oldWidget.font;
+    final bool needsRebuild =
+        targetChanged ||
+        metricsChanged ||
+        widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
-        widget.options != oldWidget.options) {
-      _morph = _buildMorph(from: widget.target, to: widget.target);
+        widget.options != oldWidget.options;
+
+    if (needsRebuild) {
+      // If a transition is still in flight, rebuilding from `_displayedTarget`
+      // (already fully resolved) or from `widget.target` alone would discard
+      // whatever is actually on screen right now and snap straight to one
+      // endpoint the instant the controller restarts at t=0. See
+      // ARCHITECTURE_REVIEW.md #2. Snapshotting the current interpolated
+      // shape as the new starting point keeps this continuous instead.
+      final bool interrupting = _controller.isAnimating;
+      final MorphSource from = interrupting
+          ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
+          : _displayedTarget;
+      _morph = _buildMorph(from: from, to: widget.target);
+      _morphFontSize = widget.fontSize;
+      _displayedTarget = widget.target;
+      if (targetChanged || metricsChanged) _updateMetrics();
+      // Only (re)start the animation if there's actually a transition to
+      // play — a bare option/fontSize change landing while at rest
+      // (`from == to == widget.target` above) should just re-bake the
+      // resting shape in place, not trigger a pointless no-op animation.
+      if (targetChanged || interrupting) {
+        _controller
+          ..duration = widget.duration
+          ..forward(from: 0);
+      }
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
       _controller.duration = widget.duration;
@@ -225,4 +260,55 @@ class _MorphingTextPainter extends CustomPainter {
       oldDelegate.morph != morph ||
       oldDelegate.t != t ||
       oldDelegate.color != color;
+}
+
+/// A [MorphSource] wrapping a [TextMorph]'s exact current shape at [_t] —
+/// see [TextMorph.currentGlyphsAt]. Lets an interrupted transition (a new
+/// `target`, or a change to `fontSize`/`font`/`style`/`stagger`/`options`
+/// that arrives before the current one finishes) continue from what's
+/// actually on screen instead of snapping to whichever endpoint was already
+/// fully resolved.
+class _InterpolatedSnapshot extends MorphSource {
+  const _InterpolatedSnapshot(this._morph, this._t, this._fontSize);
+
+  final TextMorph _morph;
+  final double _t;
+  // The fontSize `_morph`'s own geometry is baked in — see
+  // `_MorphingTextState._morphFontSize`.
+  final double _fontSize;
+
+  @override
+  List<GlyphPathResult> resolveElements(double fontSize) {
+    final List<GlyphPathResult> glyphs = _morph.currentGlyphsAt(_t);
+    if (fontSize == _fontSize) return glyphs;
+    // `fontSize` differs from the size this snapshot's geometry was baked
+    // at — e.g. `MorphingText.fontSize` changed in the very same widget
+    // update that triggered this interruption. Rescale uniformly about the
+    // origin so it drops in at the same relative size the rest of
+    // `TextMorph.between`'s pipeline expects, the same way `ShapeSource`
+    // fits contours authored in unrelated units.
+    final double factor = fontSize / _fontSize;
+    return <GlyphPathResult>[
+      for (final GlyphPathResult g in glyphs) _scaled(g, factor),
+    ];
+  }
+
+  static GlyphPathResult _scaled(GlyphPathResult glyph, double factor) {
+    return GlyphPathResult(
+      contours: <Contour>[
+        for (final Contour c in glyph.contours) _scaledContour(c, factor),
+      ],
+      positionX: glyph.positionX * factor,
+      advanceWidth: glyph.advanceWidth * factor,
+      bounds: const GlyphBounds.zero(),
+      sourceText: glyph.sourceText,
+    );
+  }
+
+  static Contour _scaledContour(Contour contour, double factor) {
+    final List<PathCommand> commands = contour.commands.scale(factor);
+    final ({WindingDirection winding, double signedArea}) w =
+        computeWindingResult(commands);
+    return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+  }
 }

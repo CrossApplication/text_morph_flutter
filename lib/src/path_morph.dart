@@ -24,6 +24,23 @@ import 'contour_ops.dart';
 /// entire string flattened together (with each glyph's position already
 /// baked into its contours' coordinates) — the algorithm doesn't know or
 /// care which; matching is purely geometric.
+///
+/// ### Performance
+///
+/// Pairing/alignment (`_classifyHoles`'s nesting test, `findBestRotation`'s
+/// vertex-correspondence search) happens once, in the constructor, and costs
+/// up to O(n²) in the number of contours/vertices involved. [pathAt] itself
+/// is called every animation frame and, whenever any hole contour is present,
+/// performs a real Skia path-boolean subtraction (`ui.PathOperation
+/// .difference`) — not a cheap operation. Both costs scale with contour/
+/// vertex count, which in turn scales with how many characters
+/// [GlyphAlignment.wholePath] flattens into one pool, or how detailed a
+/// [ShapeSource]'s own contours are (e.g. an SVG icon with hundreds of
+/// points). This is comfortably fast for the short strings and moderately
+/// detailed shapes typical UI text/icon morphs involve; a very long
+/// [GlyphAlignment.wholePath] string, or a very high-vertex-count
+/// [ShapeSource], has no caching or incremental-update path to fall back on
+/// and should be measured before relying on it for smooth 60fps animation.
 class PathMorph {
   /// Builds a morph between [from] and [to]. Contour matching and alignment
   /// happen once here; [pathAt] only interpolates the precomputed pairs.
@@ -98,6 +115,30 @@ class PathMorph {
       );
     }
     return _solidsMinusHoles(solidContours, holeContours);
+  }
+
+  /// Returns the same interpolated contours [pathAt] composites into a
+  /// single filled path at `t`, left uncombined and untyped by role (solid
+  /// vs. hole) instead.
+  ///
+  /// Used to snapshot an in-progress morph's exact current shape as the
+  /// starting point for a *new* [PathMorph], so an interrupted transition
+  /// can continue from what's actually on screen instead of snapping to
+  /// whichever endpoint was already fully resolved (see `MorphingText`'s
+  /// interrupted-transition handling). The snapshot's solid/hole roles get
+  /// re-derived from scratch by the new [PathMorph]'s own [_classifyHoles]
+  /// call, which works the same way for this list as for any other pool of
+  /// contours — including one mid-morph, since it only looks at each
+  /// contour's current winding and nesting.
+  List<Contour> contoursAt(double t) {
+    return <Contour>[
+      for (final _ContourPair pair in _pairs)
+        _contourAt(
+          pair,
+          _windowedT(t, pair.group, _contourTimingOffset),
+          _useAreaCorrectedPop,
+        ),
+    ];
   }
 
   /// Composites [solidContours] and [holeContours] via true geometric
@@ -252,6 +293,12 @@ class PathMorph {
   /// doesn't overlap anything, so a font is free to author it with either
   /// winding without any visual effect, and it must not be mistaken for a
   /// hole just because it happens to differ from a same-shape stem.
+  ///
+  /// O(n²) in `contours.length` (every contour tested against every other).
+  /// Fine for one glyph's own contours, or even a modest
+  /// `GlyphAlignment.wholePath` string; a very long one flattens every
+  /// character's contours into a single pool run through this same
+  /// all-pairs test, so cost grows with the square of total contour count.
   static List<bool> _classifyHoles(
     List<Contour> contours,
     double holeAreaRatioThreshold,

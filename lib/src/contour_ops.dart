@@ -273,6 +273,13 @@ CubicContour wobbledContourAround(
 /// Finds the cyclic rotation of [b] whose vertices best line up with [a]'s,
 /// by minimizing total squared on-curve-point distance. Both contours must
 /// already have the same segment count.
+///
+/// A brute-force search over every shift, each itself costing a full pass
+/// over every vertex: O(n²) in the (post-[matchSegmentCount]) segment count.
+/// This runs once per contour pair at [PathMorph] construction time, not per
+/// frame, but a [ShapeSource] built from a very high-vertex-count shape
+/// (e.g. a detailed SVG icon) pays this cost up front for every contour it
+/// shares a role group with.
 int findBestRotation(CubicContour a, CubicContour b) {
   final int n = a.segments.length;
   if (n == 0) return 0;

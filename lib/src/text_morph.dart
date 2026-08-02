@@ -71,6 +71,21 @@ class CrossFadeGlyph {
 /// Whenever either side isn't text, the morph always behaves like
 /// `GlyphAlignment.wholePath` regardless of [MorphOptions.alignment]: both
 /// sides flatten into a single contour pool and match as one [PathMorph].
+///
+/// ### Performance
+///
+/// [pathAt]/[frameAt] run once per animation frame and, per slot beyond the
+/// first, composite that slot's positioned outline into the rest via a real
+/// Skia path-boolean union (`ui.PathOperation.union`) — `addPath` can't be
+/// used instead without silently dropping any hole a slot's own [PathMorph]
+/// cut via `PathOperation.difference` (see `_positionedGlyphPath`'s doc).
+/// This is on top of each shape-mode slot's own [PathMorph.pathAt] cost —
+/// see there. For a per-glyph-aligned morph (`byIndex`/`diff`) this scales
+/// with the number of glyphs on screen; for `GlyphAlignment.wholePath` it
+/// collapses to a single slot (no per-frame union at all), at the cost of
+/// [PathMorph]'s own O(n²) construction-time and hole-subtraction costs
+/// scaling with the *combined* contour count of the whole string instead.
+/// Neither path caches anything between frames.
 class TextMorph {
   TextMorph._({
     required List<_Slot> slots,
@@ -221,7 +236,14 @@ class TextMorph {
     return <_Slot>[
       crossFade
           ? _Slot.crossFade(wholeFrom, wholeTo, window)
-          : _Slot.shape(morph, 0, 0, window),
+          : _Slot.shape(
+              morph,
+              0,
+              0,
+              _lineWidth(fromGlyphs),
+              _lineWidth(toGlyphs),
+              window,
+            ),
     ];
   }
 
@@ -273,7 +295,7 @@ class TextMorph {
   /// cross-fade-aware result.
   ui.Path pathAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    ui.Path path = ui.Path();
+    ui.Path? path;
     for (final _Slot slot in _slots) {
       final double effectiveT = slot.windowed(t);
       final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
@@ -282,12 +304,21 @@ class TextMorph {
         _RenderMode.crossFade =>
           effectiveT < 0.5 ? slot.fromStaticPath! : slot.toStaticPath!,
       };
-      path = _unionInto(
-        path,
-        _positionedGlyphPath(glyphPath, x, _pulseScale(effectiveT)),
+      final ui.Path positioned = _positionedGlyphPath(
+        glyphPath,
+        x,
+        _pulseScale(effectiveT),
       );
+      // The first slot needs no boolean union — unioning with an empty
+      // path is a no-op that would still pay for a full Skia path-boolean
+      // pass every frame (see the class doc's performance note). Every
+      // slot after the first still needs a real union: two glyphs' own
+      // solids-minus-holes-composited paths can't just be concatenated via
+      // `addPath` without losing their fill resolution (see
+      // `_positionedGlyphPath`'s doc).
+      path = path == null ? positioned : _unionInto(path, positioned);
     }
-    return path;
+    return path ?? ui.Path();
   }
 
   // Merges [positioned] into [path] via a true boolean union rather than
@@ -302,7 +333,11 @@ class TextMorph {
   /// from cross-fade glyphs so both can be rendered correctly.
   MorphFrame frameAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    ui.Path shapePath = ui.Path();
+    // Nullable so the first shape-mode slot (which may not be the first
+    // slot overall — a leading cross-fade slot never touches this path at
+    // all) can skip an otherwise-pointless union with an empty path. See
+    // pathAt's matching comment for why this matters.
+    ui.Path? shapePath;
     final List<CrossFadeGlyph> crossFades = <CrossFadeGlyph>[];
     for (final _Slot slot in _slots) {
       final double effectiveT = slot.windowed(t);
@@ -310,10 +345,14 @@ class TextMorph {
       final double scale = _pulseScale(effectiveT);
       switch (slot.mode) {
         case _RenderMode.shape:
-          shapePath = _unionInto(
-            shapePath,
-            _positionedGlyphPath(slot.morph!.pathAt(effectiveT), x, scale),
+          final ui.Path positioned = _positionedGlyphPath(
+            slot.morph!.pathAt(effectiveT),
+            x,
+            scale,
           );
+          shapePath = shapePath == null
+              ? positioned
+              : _unionInto(shapePath, positioned);
         case _RenderMode.crossFade:
           crossFades.add(
             CrossFadeGlyph(
@@ -324,7 +363,56 @@ class TextMorph {
           );
       }
     }
-    return MorphFrame(shapePath: shapePath, crossFades: crossFades);
+    return MorphFrame(shapePath: shapePath ?? ui.Path(), crossFades: crossFades);
+  }
+
+  /// Snapshots this morph's exact current shape at `t` as a list of
+  /// glyph-like elements — the same geometry [pathAt]/[frameAt] render, but
+  /// left as positioned, glyph-local [Contour] lists rather than a
+  /// composited, absolutely-positioned [ui.Path].
+  ///
+  /// Used to build a [MorphSource] representing "whatever is on screen
+  /// right now", so an interrupted transition (a new `target`, or a change
+  /// to `fontSize`/`font`/`style`/`stagger`/`options` that arrives before
+  /// the current one finishes) can continue from its actual mid-flight
+  /// shape instead of snapping to whichever endpoint was already fully
+  /// resolved — see `MorphingText`'s interrupted-transition handling.
+  ///
+  /// Doesn't reflect [MorphOptions.idlePulseAmount]'s breathing scale (a
+  /// pure render-time effect applied in [pathAt]/[frameAt], never baked
+  /// into the underlying contours), so a snapshot taken while the pulse is
+  /// mid-swing is a close, not pixel-exact, match for what was on screen at
+  /// that instant.
+  List<GlyphPathResult> currentGlyphsAt(double t) {
+    return <GlyphPathResult>[
+      for (final _Slot slot in _slots) _slotGlyphAt(slot, slot.windowed(t)),
+    ];
+  }
+
+  static GlyphPathResult _slotGlyphAt(_Slot slot, double effectiveT) {
+    final List<Contour> contours;
+    final double advanceWidth;
+    switch (slot.mode) {
+      case _RenderMode.shape:
+        contours = slot.morph!.contoursAt(effectiveT);
+        advanceWidth = _lerp(slot.fromAdvance, slot.toAdvance, effectiveT);
+      case _RenderMode.crossFade:
+        // Mirrors pathAt's own treatment of a crossFade slot's *shape*
+        // (which has only two real states to offer, unlike its
+        // continuously-lerped position): snap to whichever side is
+        // currently more visible rather than trying to blend geometry a
+        // single Contour list can't express an alpha mix of.
+        final bool showFrom = effectiveT < 0.5;
+        contours = showFrom ? slot.fromContours! : slot.toContours!;
+        advanceWidth = showFrom ? slot.fromAdvance : slot.toAdvance;
+    }
+    return GlyphPathResult(
+      contours: contours,
+      positionX: _lerp(slot.fromX, slot.toX, effectiveT),
+      advanceWidth: advanceWidth,
+      bounds: const GlyphBounds.zero(),
+      sourceText: '',
+    );
   }
 
   double _pulseScale(double t) {
@@ -414,7 +502,14 @@ class TextMorph {
             morph.unmatchedFraction > options.dissimilarityThreshold;
         return crossFade
             ? _Slot.crossFade(f, t, window)
-            : _Slot.shape(morph, f.positionX, t.positionX, window);
+            : _Slot.shape(
+                morph,
+                f.positionX,
+                t.positionX,
+                f.advanceWidth,
+                t.advanceWidth,
+                window,
+              );
 
       case _DeleteOp(:final int fromIndex):
         final GlyphPathResult f = fromGlyphs[fromIndex];
@@ -425,14 +520,28 @@ class TextMorph {
         // case that degenerates into a plain fade-out — still correct.
         return style == MorphStyle.crossFade
             ? _Slot.crossFade(f, empty, window)
-            : _Slot.shape(morphOf(f, empty), f.positionX, f.positionX, window);
+            : _Slot.shape(
+                morphOf(f, empty),
+                f.positionX,
+                f.positionX,
+                f.advanceWidth,
+                empty.advanceWidth,
+                window,
+              );
 
       case _InsertOp(:final int toIndex):
         final GlyphPathResult t = toGlyphs[toIndex];
         final GlyphPathResult empty = _emptyGlyphAt(t.positionX);
         return style == MorphStyle.crossFade
             ? _Slot.crossFade(empty, t, window)
-            : _Slot.shape(morphOf(empty, t), t.positionX, t.positionX, window);
+            : _Slot.shape(
+                morphOf(empty, t),
+                t.positionX,
+                t.positionX,
+                empty.advanceWidth,
+                t.advanceWidth,
+                window,
+              );
     }
   }
 
@@ -603,17 +712,23 @@ class _Slot {
     required this.mode,
     required this.fromX,
     required this.toX,
+    required this.fromAdvance,
+    required this.toAdvance,
     required this.windowBegin,
     required this.windowEnd,
     this.morph,
     this.fromStaticPath,
     this.toStaticPath,
+    this.fromContours,
+    this.toContours,
   });
 
   factory _Slot.shape(
     PathMorph morph,
     double fromX,
     double toX,
+    double fromAdvance,
+    double toAdvance,
     (double, double) window,
   ) {
     return _Slot._(
@@ -621,6 +736,8 @@ class _Slot {
       morph: morph,
       fromX: fromX,
       toX: toX,
+      fromAdvance: fromAdvance,
+      toAdvance: toAdvance,
       windowBegin: window.$1,
       windowEnd: window.$2,
     );
@@ -635,8 +752,12 @@ class _Slot {
       mode: _RenderMode.crossFade,
       fromStaticPath: pathForContours(from.contours),
       toStaticPath: pathForContours(to.contours),
+      fromContours: from.contours,
+      toContours: to.contours,
       fromX: from.positionX,
       toX: to.positionX,
+      fromAdvance: from.advanceWidth,
+      toAdvance: to.advanceWidth,
       windowBegin: window.$1,
       windowEnd: window.$2,
     );
@@ -646,8 +767,14 @@ class _Slot {
   final PathMorph? morph;
   final ui.Path? fromStaticPath;
   final ui.Path? toStaticPath;
+  // Only set for crossFade slots — shape slots derive current contours from
+  // [morph] instead (see [TextMorph._slotGlyphAt]).
+  final List<Contour>? fromContours;
+  final List<Contour>? toContours;
   final double fromX;
   final double toX;
+  final double fromAdvance;
+  final double toAdvance;
   final double windowBegin;
   final double windowEnd;
 

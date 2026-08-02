@@ -7,10 +7,25 @@ import 'package:glyph_path/glyph_path.dart';
 import 'package:glyph_path_flutter/glyph_path_flutter.dart';
 import 'package:text_morph_flutter/src/contour_ops.dart';
 import 'package:text_morph_flutter/src/morph_options.dart';
+import 'package:text_morph_flutter/src/morph_source.dart';
 import 'package:text_morph_flutter/src/path_morph.dart';
 import 'package:text_morph_flutter/src/text_morph.dart';
 
 const double _fontSize = 64;
+
+/// Wraps a [TextMorph]'s snapshot at a fixed [t] as a [MorphSource] — the
+/// same mechanism `MorphingText` uses internally (see `_InterpolatedSnapshot`
+/// in `morphing_text.dart`) to let an interrupted transition continue from
+/// its actual mid-flight shape.
+class _SnapshotSource extends MorphSource {
+  const _SnapshotSource(this._morph, this._t);
+  final TextMorph _morph;
+  final double _t;
+
+  @override
+  List<GlyphPathResult> resolveElements(double fontSize) =>
+      _morph.currentGlyphsAt(_t);
+}
 
 void main() {
   late Font font;
@@ -475,6 +490,74 @@ void main() {
         seed0.pathAt(0.5).getBounds() == seed1.pathAt(0.5).getBounds(),
         isFalse,
       );
+    });
+
+    group('currentGlyphsAt', () {
+      ui.Rect boundsOfGlyphs(List<GlyphPathResult> glyphs) {
+        ui.Path path = ui.Path();
+        for (final GlyphPathResult g in glyphs) {
+          path = ui.Path.combine(
+            ui.PathOperation.union,
+            path,
+            pathForContours(g.contours).shift(ui.Offset(g.positionX, 0)),
+          );
+        }
+        return path.getBounds();
+      }
+
+      test('reproduces the "from" and "to" glyph geometry exactly at t=0 '
+          'and t=1', () {
+        final TextMorph morph = TextMorph(
+          font: font,
+          from: 'HI',
+          to: 'HE',
+          fontSize: _fontSize,
+        );
+        expect(
+          boundsOfGlyphs(morph.currentGlyphsAt(0)).width,
+          closeTo(boundsFor('HI').width, 0.001),
+        );
+        expect(
+          boundsOfGlyphs(morph.currentGlyphsAt(1)).width,
+          closeTo(boundsFor('HE').width, 0.001),
+        );
+      });
+
+      test('a mid-flight snapshot seeds a brand-new TextMorph that '
+          'continues from the actual interpolated shape, not from either '
+          "of the original morph's own endpoints (the mechanism "
+          'MorphingText relies on to avoid a visual snap when a transition '
+          'is interrupted)', () {
+        final TextMorph original = TextMorph(
+          font: font,
+          from: 'Hi',
+          to: 'World',
+          fontSize: _fontSize,
+        );
+        const double interruptedAt = 0.4;
+        final _SnapshotSource snapshot = _SnapshotSource(
+          original,
+          interruptedAt,
+        );
+
+        final TextMorph continued = TextMorph.between(
+          from: snapshot,
+          to: TextSource(font: font, text: 'Bye'),
+          fontSize: _fontSize,
+        );
+
+        expect(continued.pathAt(0).getBounds().isEmpty, isFalse);
+        expect(
+          continued.pathAt(0).getBounds() == original.pathAt(0).getBounds(),
+          isFalse,
+          reason: 'must not snap back to the original "from" endpoint',
+        );
+        expect(
+          continued.pathAt(0).getBounds() == original.pathAt(1).getBounds(),
+          isFalse,
+          reason: 'must not jump ahead to the original "to" endpoint',
+        );
+      });
     });
   });
 }
