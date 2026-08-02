@@ -1,0 +1,86 @@
+name: Flutter CI
+
+on:
+  pull_request:
+    branches: [ "main" ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write  # required by romeovs/lcov-reporter-action to post coverage comments
+
+jobs:
+  test:
+    name: Test (Flutter ${{ matrix.channel || matrix.flutter-version }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        include:
+          - flutter-version: '3.44.0'
+          - channel: stable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ matrix.flutter-version }}
+          channel: ${{ matrix.channel }}
+          cache: true
+          cache-key: "flutter-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check for outdated dependencies
+        if: matrix.channel == 'stable'
+        run: flutter pub outdated
+        continue-on-error: true
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib test example
+
+      - name: Run static analysis
+        run: flutter analyze --fatal-infos
+
+      - name: Run tests with coverage
+        run: flutter test --coverage
+
+      - name: Delete old coverage comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        if: github.event.pull_request.head.repo.full_name == github.repository && matrix.channel == 'stable'
+        with:
+          script: |
+            // Use paginate to fetch all comments, not just the first 30
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            // Match bot comments containing "Coverage" (romeovs/lcov-reporter-action output)
+            const oldComments = comments.filter(c =>
+              c.user.login === 'github-actions[bot]' &&
+              c.body.includes('Coverage')
+            );
+            // Delete all matches to avoid spam if multiple comments accumulated
+            for (const old of oldComments) {
+              await github.rest.issues.deleteComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: old.id,
+              });
+            }
+
+      - name: Post coverage comment
+        uses: romeovs/lcov-reporter-action@87a815f34ec27a5826abba44ce09bbc688da58fd # v0.4.0
+        if: github.event.pull_request.head.repo.full_name == github.repository && matrix.channel == 'stable'
+        with:
+          lcov-file: coverage/lcov.info
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          filter-changed-files: true

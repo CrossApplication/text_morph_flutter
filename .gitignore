@@ -1,0 +1,22 @@
+# Dart / Pub
+.dart_tool/
+.packages
+build/
+pubspec.lock
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Generated dart doc output (not committed)
+doc/api/
+
+# macOS
+.DS_Store
+
+coverage/
+
+# Project-specific
+CLAUDE.md
+.claude/

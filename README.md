@@ -4,10 +4,8 @@ Shape-level text morphing for Flutter: instead of cross-fading, `MorphingText`
 animates one string's glyph *outlines* into another's (or into an arbitrary
 vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
 
-> **Status: experimental.** This package lives inside the
-> `glyph_path_flutter` repository (see
-> [Known limitations](#known-limitations) below) and hasn't been published
-> to pub.dev.
+> **Status: experimental.** This package has its own repository but hasn't
+> been published to pub.dev yet.
 
 ## Quick start
 
@@ -92,10 +90,9 @@ modes, idle pulse / wobble sliders, shape morphing).
   .wholePath` string or a very high-vertex-count `ShapeSource` has no
   incremental-update path to fall back on. See `PathMorph`/`TextMorph`'s
   own doc comments for the specific costs.
-- **Package structure.** `pubspec.yaml` depends on `glyph_path_flutter` via a
-  relative `path: ../../`, so this package currently only works checked out
-  inside the `glyph_path_flutter` repository. Publishing it independently
-  (e.g. to pub.dev) would need that dependency resolved first.
+- **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
+  `glyph_path_flutter` dependency is now a normal pub.dev version constraint,
+  so publishing this package to pub.dev is otherwise unblocked.
 
 See `doc/ARCHITECTURE_REVIEW.md` for a more detailed design/architecture
 walkthrough, including the history behind these limitations.
