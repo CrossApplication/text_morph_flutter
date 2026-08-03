@@ -35,11 +35,13 @@ class MorphingText extends StatefulWidget {
     required this.target,
     required this.fontSize,
     this.color = const Color(0xFF000000),
+    this.paintBuilder,
     this.duration = const Duration(milliseconds: 400),
     this.curve = Curves.easeInOut,
     this.style = MorphStyle.shape,
     this.stagger = 0.0,
     this.options = const MorphOptions(),
+    this.announceChanges = false,
   });
 
   /// The parsed font providing glyph outlines and reference line metrics.
@@ -49,11 +51,27 @@ class MorphingText extends StatefulWidget {
   /// morph animation from the previously displayed source.
   final MorphSource target;
 
-  /// Font size in logical pixels.
+  /// Font size in logical pixels, before the ambient
+  /// `MediaQuery.textScalerOf(context)` is applied — like [Text], the
+  /// *rendered* size scales with the platform/user text-scale setting.
   final double fontSize;
 
-  /// Fill color for the glyph outlines.
+  /// Fill color for the glyph outlines. Ignored when [paintBuilder] is set.
   final Color color;
+
+  /// Builds the [Paint] used to fill the glyph outlines, given the bounds
+  /// (in the same coordinate space as the outlines themselves) of whatever
+  /// is being painted — the whole shape-morphed silhouette for the main
+  /// fill, or a single glyph's `from`/`to` shape for each [MorphStyle.auto]
+  /// cross-fade. `null` (the default) fills flatly with [color] instead.
+  ///
+  /// Lets a caller opt into anything a plain [Paint] can express —
+  /// gradients via a [Shader], strokes, shadows — instead of only a single
+  /// flat fill color, without [MorphingText] needing a dedicated field for
+  /// each. A cross-fading glyph's fade progress is applied by compositing
+  /// through a translucent layer around whatever [Paint] this builds, so
+  /// arbitrary paints (not just solid colors) fade correctly.
+  final Paint Function(Rect bounds)? paintBuilder;
 
   /// Duration of the morph animation triggered by a [text] change.
   final Duration duration;
@@ -73,6 +91,16 @@ class MorphingText extends StatefulWidget {
   /// Detailed thresholds and timing knobs; see [MorphOptions].
   final MorphOptions options;
 
+  /// Whether the [Semantics] label change when [target] changes should be
+  /// announced to screen readers even while this widget doesn't have
+  /// focus — e.g. a live search preview updating as the user types
+  /// elsewhere. `false` (the default) leaves that to the platform's normal
+  /// focus-driven announcement behavior, which won't pick up a change to a
+  /// widget that isn't focused; `true` sets `Semantics.liveRegion`, which
+  /// can get chatty if [target] changes often, so opt in deliberately
+  /// rather than assuming it's always wanted.
+  final bool announceChanges;
+
   @override
   State<MorphingText> createState() => _MorphingTextState();
 }
@@ -83,14 +111,20 @@ class _MorphingTextState extends State<MorphingText>
   late CurvedAnimation _curved;
   late TextMorph _morph;
   late MorphSource _displayedTarget;
-  // The fontSize `_morph` was last built with — kept separately from
-  // `widget.fontSize` so a mid-transition snapshot (see
-  // `_InterpolatedSnapshot`) knows what scale its own geometry is in, even
-  // though by the time it's read `widget.fontSize` may already have moved
-  // on to a newer value.
+  // The *resolved* (post-`MediaQuery.textScaler`) font size `_morph` was
+  // last built with — kept separately from `widget.fontSize` so a
+  // mid-transition snapshot (see `_InterpolatedSnapshot`) knows what scale
+  // its own geometry is in, even though by the time it's read
+  // `widget.fontSize` may already have moved on to a newer value, and so
+  // this can be compared against a freshly-resolved size to detect a
+  // system text-scale change even when no widget field changed at all (see
+  // `didChangeDependencies`).
   late double _morphFontSize;
   late double _ascender;
   late double _descender;
+
+  double _resolvedFontSize(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(widget.fontSize);
 
   @override
   void initState() {
@@ -102,16 +136,29 @@ class _MorphingTextState extends State<MorphingText>
     );
     _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     _displayedTarget = widget.target;
-    _morph = _buildMorph(from: widget.target, to: widget.target);
+    // `MediaQuery` isn't safe to read yet in `initState` — resolved for
+    // real in the `didChangeDependencies` call that's guaranteed to follow
+    // before the first `build()`, using `widget.fontSize` unscaled here
+    // only as a placeholder `_morphFontSize` for that first comparison to
+    // land against.
+    _morph = _buildMorph(
+      from: widget.target,
+      to: widget.target,
+      fontSize: widget.fontSize,
+    );
     _morphFontSize = widget.fontSize;
-    _updateMetrics();
+    _updateMetrics(widget.fontSize);
   }
 
-  TextMorph _buildMorph({required MorphSource from, required MorphSource to}) {
+  TextMorph _buildMorph({
+    required MorphSource from,
+    required MorphSource to,
+    required double fontSize,
+  }) {
     return TextMorph.between(
       from: from,
       to: to,
-      fontSize: widget.fontSize,
+      fontSize: fontSize,
       style: widget.style,
       stagger: widget.stagger,
       options: widget.options,
@@ -119,16 +166,31 @@ class _MorphingTextState extends State<MorphingText>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Catches a system/ambient text-scale change on its own — one that
+    // doesn't touch any `MorphingText` field, so `didUpdateWidget` never
+    // runs — the same way `didUpdateWidget` below catches every other
+    // input this widget's geometry depends on. A no-op whenever the
+    // resolved size hasn't actually moved, including right after
+    // `didUpdateWidget` already handled the same change this frame.
+    final double resolvedFontSize = _resolvedFontSize(context);
+    if (resolvedFontSize == _morphFontSize) return;
+    _rebuildFor(resolvedFontSize: resolvedFontSize, targetChanged: false);
+  }
+
+  @override
   void didUpdateWidget(covariant MorphingText oldWidget) {
     super.didUpdateWidget(oldWidget);
     final bool targetChanged = widget.target != _displayedTarget;
+    final double resolvedFontSize = _resolvedFontSize(context);
     // fontSize/font affect the geometry `_morph` bakes in (positions, glyph
     // scale) just as much as target/style/stagger/options do, but weren't
     // originally compared here at all — so changing only the font size left
     // the displayed shape frozen at the old size until the next real
     // transition. See ARCHITECTURE_REVIEW.md #1.
     final bool metricsChanged =
-        widget.fontSize != oldWidget.fontSize || widget.font != oldWidget.font;
+        resolvedFontSize != _morphFontSize || widget.font != oldWidget.font;
     final bool needsRebuild =
         targetChanged ||
         metricsChanged ||
@@ -137,29 +199,10 @@ class _MorphingTextState extends State<MorphingText>
         widget.options != oldWidget.options;
 
     if (needsRebuild) {
-      // If a transition is still in flight, rebuilding from `_displayedTarget`
-      // (already fully resolved) or from `widget.target` alone would discard
-      // whatever is actually on screen right now and snap straight to one
-      // endpoint the instant the controller restarts at t=0. See
-      // ARCHITECTURE_REVIEW.md #2. Snapshotting the current interpolated
-      // shape as the new starting point keeps this continuous instead.
-      final bool interrupting = _controller.isAnimating;
-      final MorphSource from = interrupting
-          ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
-          : _displayedTarget;
-      _morph = _buildMorph(from: from, to: widget.target);
-      _morphFontSize = widget.fontSize;
-      _displayedTarget = widget.target;
-      if (targetChanged || metricsChanged) _updateMetrics();
-      // Only (re)start the animation if there's actually a transition to
-      // play — a bare option/fontSize change landing while at rest
-      // (`from == to == widget.target` above) should just re-bake the
-      // resting shape in place, not trigger a pointless no-op animation.
-      if (targetChanged || interrupting) {
-        _controller
-          ..duration = widget.duration
-          ..forward(from: 0);
-      }
+      _rebuildFor(
+        resolvedFontSize: resolvedFontSize,
+        targetChanged: targetChanged,
+      );
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
       _controller.duration = widget.duration;
@@ -168,14 +211,46 @@ class _MorphingTextState extends State<MorphingText>
     }
   }
 
+  /// Shared by [didUpdateWidget] and [didChangeDependencies]: rebuilds
+  /// [_morph] against [resolvedFontSize] and [widget.target], continuing
+  /// from an in-progress transition's actual on-screen shape rather than
+  /// snapping — see ARCHITECTURE_REVIEW.md #2 — and starts a fresh
+  /// animation only when there's a real transition to play.
+  void _rebuildFor({
+    required double resolvedFontSize,
+    required bool targetChanged,
+  }) {
+    final bool interrupting = _controller.isAnimating;
+    final MorphSource from = interrupting
+        ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
+        : _displayedTarget;
+    _morph = _buildMorph(
+      from: from,
+      to: widget.target,
+      fontSize: resolvedFontSize,
+    );
+    _morphFontSize = resolvedFontSize;
+    _displayedTarget = widget.target;
+    _updateMetrics(resolvedFontSize);
+    // Only (re)start the animation if there's actually a transition to
+    // play — a bare option/fontSize change landing while at rest
+    // (`from == to == widget.target` above) should just re-bake the
+    // resting shape in place, not trigger a pointless no-op animation.
+    if (targetChanged || interrupting) {
+      _controller
+        ..duration = widget.duration
+        ..forward(from: 0);
+    }
+  }
+
   // Ascender/descender are pure font-level metrics (see glyph_path's
   // TextPathResult), unaffected by which string is requested — an empty
   // string is enough to read them, and stays valid whether `target` is
   // currently text or a shape.
-  void _updateMetrics() {
+  void _updateMetrics(double fontSize) {
     final TextPathResult result = widget.font.generateGlyphPaths(
       '',
-      fontSize: widget.fontSize,
+      fontSize: fontSize,
     );
     _ascender = result.ascender;
     _descender = result.descender;
@@ -197,6 +272,7 @@ class _MorphingTextState extends State<MorphingText>
     // which has no natural text description) fills that gap.
     return Semantics(
       label: widget.target.semanticLabel,
+      liveRegion: widget.announceChanges,
       container: true,
       child: AnimatedBuilder(
         animation: _curved,
@@ -207,6 +283,7 @@ class _MorphingTextState extends State<MorphingText>
               morph: _morph,
               t: _curved.value,
               color: widget.color,
+              paintBuilder: widget.paintBuilder,
               ascender: _ascender,
               descender: _descender,
             ),
@@ -222,6 +299,7 @@ class _MorphingTextPainter extends CustomPainter {
     required this.morph,
     required this.t,
     required this.color,
+    required this.paintBuilder,
     required this.ascender,
     required this.descender,
   });
@@ -229,8 +307,47 @@ class _MorphingTextPainter extends CustomPainter {
   final TextMorph morph;
   final double t;
   final Color color;
+  final Paint Function(Rect bounds)? paintBuilder;
   final double ascender;
   final double descender;
+
+  Paint _fillPaint(Path path) {
+    final Paint Function(Rect bounds)? builder = paintBuilder;
+    return builder != null
+        ? builder(path.getBounds())
+        : (Paint()
+            ..color = color
+            ..style = PaintingStyle.fill);
+  }
+
+  /// Draws [path] filled at [alpha]. With no [paintBuilder], scales
+  /// [color]'s own alpha channel directly — the cheap, existing path. With
+  /// a [paintBuilder], its [Paint] (e.g. a gradient [Shader]) has no
+  /// single alpha channel to scale, so partial opacity is instead applied
+  /// by compositing the whole fill through a translucent layer.
+  void _drawFaded(Canvas canvas, Path path, double alpha) {
+    if (alpha <= 0) return;
+    if (paintBuilder == null) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = color.withValues(alpha: color.a * alpha)
+          ..style = PaintingStyle.fill,
+      );
+      return;
+    }
+    final Paint paint = _fillPaint(path);
+    if (alpha >= 1) {
+      canvas.drawPath(path, paint);
+      return;
+    }
+    canvas.saveLayer(
+      path.getBounds(),
+      Paint()..color = Color.fromRGBO(0, 0, 0, alpha),
+    );
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -241,25 +358,10 @@ class _MorphingTextPainter extends CustomPainter {
     canvas.save();
     canvas.translate(size.width / 2, baselineY + ascender);
     canvas.scale(1, -1);
-    canvas.drawPath(
-      frame.shapePath,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.fill,
-    );
+    canvas.drawPath(frame.shapePath, _fillPaint(frame.shapePath));
     for (final CrossFadeGlyph glyph in frame.crossFades) {
-      canvas.drawPath(
-        glyph.fromPath,
-        Paint()
-          ..color = color.withValues(alpha: color.a * (1 - glyph.alpha))
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawPath(
-        glyph.toPath,
-        Paint()
-          ..color = color.withValues(alpha: color.a * glyph.alpha)
-          ..style = PaintingStyle.fill,
-      );
+      _drawFaded(canvas, glyph.fromPath, 1 - glyph.alpha);
+      _drawFaded(canvas, glyph.toPath, glyph.alpha);
     }
     canvas.restore();
   }
@@ -268,7 +370,8 @@ class _MorphingTextPainter extends CustomPainter {
   bool shouldRepaint(covariant _MorphingTextPainter oldDelegate) =>
       oldDelegate.morph != morph ||
       oldDelegate.t != t ||
-      oldDelegate.color != color;
+      oldDelegate.color != color ||
+      oldDelegate.paintBuilder != paintBuilder;
 }
 
 /// A [MorphSource] wrapping a [TextMorph]'s exact current shape at [_t] —
@@ -318,6 +421,10 @@ class _InterpolatedSnapshot extends MorphSource {
     final List<PathCommand> commands = contour.commands.scale(factor);
     final ({WindingDirection winding, double signedArea}) w =
         computeWindingResult(commands);
-    return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+    return Contour(
+      commands: commands,
+      winding: w.winding,
+      signedArea: w.signedArea,
+    );
   }
 }

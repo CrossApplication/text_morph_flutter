@@ -14,6 +14,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   in-progress morph's exact current shape be snapshotted and reused as a new
   `MorphSource`.
 - `MorphOptions` value equality (`==`/`hashCode`).
+- `MorphingText.paintBuilder`, an optional `Paint Function(Rect bounds)` hook
+  so callers can opt into gradients, strokes, or shadows instead of only a
+  flat `color` fill.
+- `MorphingText` now respects the ambient `MediaQuery.textScaler`, the same
+  way `Text` does, instead of only ever rendering at the literal `fontSize`
+  passed in.
+- `MorphingText.announceChanges`, an opt-in flag that sets
+  `Semantics.liveRegion` so a `target` change occurring off-focus (e.g. a
+  live search preview) is still announced to screen readers.
+- `PathMorph.matchedShapeDissimilarity` and
+  `MorphOptions.matchedShapeDissimilarityThreshold`: `MorphStyle.auto`
+  previously only measured whether a glyph pair's contours had a counterpart
+  at all (`PathMorph.unmatchedFraction`), which can't tell a near-identical
+  matched shape pair from a completely different one when both sides happen
+  to have the same contour count (e.g. "O" -> "L"). The new threshold is
+  opt-in (`null` by default) rather than folded into the existing
+  `dissimilarityThreshold` — see its doc comment for why enabling it
+  indiscriminately would cross-fade many ordinary same-script letter pairs
+  this package exists to shape-morph directly.
 
 ### Fixed
 

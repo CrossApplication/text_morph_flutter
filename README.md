@@ -79,10 +79,13 @@ modes, idle pulse / wobble sliders, shape morphing).
   single line of text; there's no line wrapping, `TextAlign`, or
   right-to-left/bidi support. Multi-line or RTL text needs a different
   widget built around the same `TextMorph`/`PathMorph` geometry layer.
-- **No built-in accessibility beyond a text label.** `MorphingText` exposes
-  its current `target`'s text as a `Semantics` label (so a screen reader
-  reads the string, same as it would for equivalent plain text), but a
-  `ShapeSource` target has no text to expose and so has no label.
+- **Accessibility.** `MorphingText` exposes its current `target`'s text as a
+  `Semantics` label (so a screen reader reads the string, same as it would
+  for equivalent plain text — though a `ShapeSource` target has no text to
+  expose and so has no label), respects the ambient
+  `MediaQuery.textScaler` the same way `Text` does, and offers an opt-in
+  `announceChanges` flag (`Semantics.liveRegion`) for content that changes
+  off-focus (e.g. a live search preview).
 - **Performance scales with contour/vertex count, with no caching.** Every
   frame re-runs the shape's path-boolean compositing from scratch; this is
   comfortably fast for the short strings and moderate shape complexity

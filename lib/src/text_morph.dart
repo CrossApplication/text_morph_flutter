@@ -232,7 +232,7 @@ class TextMorph {
     );
     final bool crossFade =
         style == MorphStyle.auto &&
-        morph.unmatchedFraction > options.dissimilarityThreshold;
+        _exceedsDissimilarityThreshold(morph, options);
     return <_Slot>[
       crossFade
           ? _Slot.crossFade(wholeFrom, wholeTo, window)
@@ -245,6 +245,28 @@ class TextMorph {
               window,
             ),
     ];
+  }
+
+  /// Whether [morph] is dissimilar enough for [MorphStyle.auto] to cross-fade
+  /// rather than shape-morph.
+  ///
+  /// Always checks pairing coverage ([PathMorph.unmatchedFraction] against
+  /// [MorphOptions.dissimilarityThreshold]). Additionally checks matched-pair
+  /// shape similarity ([PathMorph.matchedShapeDissimilarity] against
+  /// [MorphOptions.matchedShapeDissimilarityThreshold]) only when the latter
+  /// is set — see its doc comment for why this second check is opt-in
+  /// rather than always-on, and for what it catches that the first check
+  /// can't (e.g. "O" -> "L": a single solid contour on each side pairs up
+  /// with nothing left over, so `unmatchedFraction == 0` regardless of how
+  /// different the two letterforms are).
+  static bool _exceedsDissimilarityThreshold(
+    PathMorph morph,
+    MorphOptions options,
+  ) {
+    if (morph.unmatchedFraction > options.dissimilarityThreshold) return true;
+    final double? shapeThreshold = options.matchedShapeDissimilarityThreshold;
+    return shapeThreshold != null &&
+        morph.matchedShapeDissimilarity > shapeThreshold;
   }
 
   /// Flattens [glyphs] into one contour pool with each glyph's [positionX]
@@ -363,7 +385,10 @@ class TextMorph {
           );
       }
     }
-    return MorphFrame(shapePath: shapePath ?? ui.Path(), crossFades: crossFades);
+    return MorphFrame(
+      shapePath: shapePath ?? ui.Path(),
+      crossFades: crossFades,
+    );
   }
 
   /// Snapshots this morph's exact current shape at `t` as a list of
@@ -499,7 +524,7 @@ class TextMorph {
         final PathMorph morph = morphOf(f, t);
         final bool crossFade =
             style == MorphStyle.auto &&
-            morph.unmatchedFraction > options.dissimilarityThreshold;
+            _exceedsDissimilarityThreshold(morph, options);
         return crossFade
             ? _Slot.crossFade(f, t, window)
             : _Slot.shape(

@@ -80,6 +80,7 @@ class MorphOptions {
     this.contourTimingOffset = 0.0,
     this.holeAreaRatioThreshold = 0.02,
     this.dissimilarityThreshold = 0.6,
+    this.matchedShapeDissimilarityThreshold,
     this.lengthMismatchFallback,
     this.useAreaCorrectedPop = true,
     this.alignment = GlyphAlignment.diff,
@@ -99,6 +100,12 @@ class MorphOptions {
          'dissimilarityThreshold must be within [0, 1]',
        ),
        assert(
+         matchedShapeDissimilarityThreshold == null ||
+             (matchedShapeDissimilarityThreshold >= 0.0 &&
+                 matchedShapeDissimilarityThreshold <= 1.0),
+         'matchedShapeDissimilarityThreshold must be within [0, 1] when set',
+       ),
+       assert(
          lengthMismatchFallback == null || lengthMismatchFallback > 0,
          'lengthMismatchFallback must be positive when set',
        ),
@@ -110,6 +117,17 @@ class MorphOptions {
   /// Distributes per-glyph start times across the string when `stagger > 0`
   /// (see `TextMorph.stagger`). `Curves.linear` spreads start times evenly
   /// from the first glyph to the last.
+  ///
+  /// Pass a `const` [Curve] — one of the `Curves.*` constants, or your own
+  /// `const`-constructible subclass. [MorphOptions]'s value equality (see
+  /// `operator ==`) compares this field with plain `==`, and [Curve] doesn't
+  /// override that itself, so it falls back to identity: a *new*,
+  /// non-`const` [Curve] instance built fresh on every `build()` (e.g. a
+  /// custom curve wrapping a slider value) will never compare equal to the
+  /// previous one, even with identical parameters. That defeats the same
+  /// change-detection [MorphOptions.==] exists for — see its doc comment —
+  /// and can make an in-progress transition snap instead of continuing
+  /// smoothly.
   final Curve staggerCurve;
 
   /// Shifts the hole/counter contours' timing relative to the solid
@@ -131,7 +149,40 @@ class MorphOptions {
   /// must end up with no counterpart (grow/shrink from a point) before
   /// that pair — or the whole string — is rendered as a cross-fade instead
   /// of a shape morph.
+  ///
+  /// This measures pairing *coverage* only: whether a contour has a
+  /// counterpart at all, not how similar that counterpart looks. Two
+  /// single-solid-contour glyphs always have `unmatchedFraction == 0` no
+  /// matter how different they look (e.g. "O" -> "L") — see
+  /// [matchedShapeDissimilarityThreshold] for a threshold that looks at
+  /// matched pairs' actual shape difference instead.
   final double dissimilarityThreshold;
+
+  /// Under [MorphStyle.auto], an additional threshold on how different, on
+  /// average, a glyph pair's *matched* contours actually look from each
+  /// other — see `PathMorph.matchedShapeDissimilarity` for exactly what's
+  /// measured (silhouette overlap once centered and scale-normalized; `0`
+  /// is congruent, `1` is no overlap at all). Crosses over to a cross-fade
+  /// the same way [dissimilarityThreshold] does, but answers a different
+  /// question: [dissimilarityThreshold] only sees whether a pair *exists*
+  /// (so it can't tell a near-identical shape pair from a totally
+  /// different one when both sides have the same contour count, e.g.
+  /// "O" -> "L"); this looks at the pair's actual shape.
+  ///
+  /// `null` (the default) disables this check entirely — [MorphStyle.auto]
+  /// then depends on [dissimilarityThreshold] alone, exactly as before this
+  /// option existed. This is deliberately opt-in rather than on by
+  /// default: ordinary same-script letter pairs that this package's core
+  /// use case shape-morphs by design (e.g. "H" -> "E", or any two
+  /// single-contour capital letters) routinely score *higher* on this
+  /// silhouette-overlap measure than the "O" -> "L" example above, simply
+  /// because two different letterforms often don't overlap much once
+  /// centered on top of each other — enabling this with too low a
+  /// threshold would cross-fade many pairs this package exists to morph
+  /// directly. Tune it (and test against your own content) rather than
+  /// assuming a value that works well for icon-like [ShapeSource] pairs
+  /// also suits everyday text.
+  final double? matchedShapeDissimilarityThreshold;
 
   /// If the "from" and "to" strings differ in glyph count by at least this
   /// many glyphs, the whole [TextMorph] renders as [MorphStyle.crossFade]
@@ -207,6 +258,8 @@ class MorphOptions {
         other.contourTimingOffset == contourTimingOffset &&
         other.holeAreaRatioThreshold == holeAreaRatioThreshold &&
         other.dissimilarityThreshold == dissimilarityThreshold &&
+        other.matchedShapeDissimilarityThreshold ==
+            matchedShapeDissimilarityThreshold &&
         other.lengthMismatchFallback == lengthMismatchFallback &&
         other.useAreaCorrectedPop == useAreaCorrectedPop &&
         other.alignment == alignment &&
@@ -221,6 +274,7 @@ class MorphOptions {
     contourTimingOffset,
     holeAreaRatioThreshold,
     dissimilarityThreshold,
+    matchedShapeDissimilarityThreshold,
     lengthMismatchFallback,
     useAreaCorrectedPop,
     alignment,

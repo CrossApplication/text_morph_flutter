@@ -250,6 +250,40 @@ void main() {
       );
     });
 
+    test('MorphStyle.auto shape-morphs "O" -> "L" by default, even though '
+        'the two look nothing alike, since matchedShapeDissimilarityThreshold '
+        'is opt-in', () {
+      // "O"'s outer contour pairs directly against "L" (its only
+      // contour) with nothing left unmatched on the solid side, and its
+      // hole merely shrinks away on its own — unmatchedFraction alone
+      // never crosses the default dissimilarityThreshold for this pair,
+      // regardless of how different "O" and "L" actually look.
+      final TextMorph withoutShapeCheck = TextMorph(
+        font: font,
+        from: 'O',
+        to: 'L',
+        fontSize: _fontSize,
+        style: MorphStyle.auto,
+      );
+      expect(withoutShapeCheck.frameAt(0.5).crossFades, isEmpty);
+
+      final TextMorph withShapeCheck = TextMorph(
+        font: font,
+        from: 'O',
+        to: 'L',
+        fontSize: _fontSize,
+        style: MorphStyle.auto,
+        options: const MorphOptions(matchedShapeDissimilarityThreshold: 0.5),
+      );
+      expect(
+        withShapeCheck.frameAt(0.5).crossFades,
+        isNotEmpty,
+        reason:
+            'opting into matchedShapeDissimilarityThreshold catches the '
+            '"O" -> "L" case unmatchedFraction alone cannot',
+      );
+    });
+
     test('MorphStyle.crossFade never shape-morphs, even matched glyphs', () {
       final TextMorph morph = TextMorph(
         font: font,

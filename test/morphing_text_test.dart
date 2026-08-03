@@ -65,21 +65,27 @@ void main() {
     Duration duration = const Duration(milliseconds: 400),
     Curve curve = Curves.linear,
     MorphOptions options = const MorphOptions(),
+    Paint Function(ui.Rect bounds)? paintBuilder,
+    bool announceChanges = false,
+    TextScaler? textScaler,
   }) {
-    return MaterialApp(
-      home: SizedBox(
-        width: 400,
-        height: 400,
-        child: MorphingText(
-          font: font_ ?? font,
-          target: target,
-          fontSize: fontSize,
-          duration: duration,
-          curve: curve,
-          options: options,
-        ),
-      ),
+    Widget child = MorphingText(
+      font: font_ ?? font,
+      target: target,
+      fontSize: fontSize,
+      duration: duration,
+      curve: curve,
+      options: options,
+      paintBuilder: paintBuilder,
+      announceChanges: announceChanges,
     );
+    if (textScaler != null) {
+      child = MediaQuery(
+        data: const MediaQueryData().copyWith(textScaler: textScaler),
+        child: child,
+      );
+    }
+    return MaterialApp(home: SizedBox(width: 400, height: 400, child: child));
   }
 
   group('MorphingText', () {
@@ -100,8 +106,7 @@ void main() {
         expect(
           currentFrame(tester).t,
           1.0,
-          reason:
-              'the target never changed, so nothing should be animating',
+          reason: 'the target never changed, so nothing should be animating',
         );
         expect(largeBounds.width, greaterThan(smallBounds.width * 2));
       },
@@ -111,7 +116,9 @@ void main() {
       'a font-only change (no target change) rebuilds without throwing',
       (WidgetTester tester) async {
         await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'A')),
+          buildApp(
+            target: TextSource(font: font, text: 'A'),
+          ),
         );
         await tester.pump();
 
@@ -207,76 +214,75 @@ void main() {
       },
     );
 
-    testWidgets(
-      'an options change that lands mid-animation (target unchanged) '
-      'continues smoothly instead of snapping straight to the destination '
-      'shape (regression: MorphOptions has no value equality, so a freshly '
-      'built, non-const instance always compares unequal — see '
-      'ARCHITECTURE_REVIEW.md #6)',
-      (WidgetTester tester) async {
-        // Single characters on both sides, like the retarget test above —
-        // this keeps GlyphAlignment.diff's pairing decision trivial (one
-        // slot, no insert/delete degenerate points), so a bounds
-        // comparison isn't sensitive to *which* equally-good alignment
-        // gets picked, only to whether the shape actually held steady.
-        const Duration duration = Duration(milliseconds: 1000);
-        await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'H')),
-        );
-        await tester.pump();
+    testWidgets('an options change that lands mid-animation (target unchanged) '
+        'continues smoothly instead of snapping straight to the destination '
+        'shape (regression: MorphOptions has no value equality, so a freshly '
+        'built, non-const instance always compares unequal — see '
+        'ARCHITECTURE_REVIEW.md #6)', (WidgetTester tester) async {
+      // Single characters on both sides, like the retarget test above —
+      // this keeps GlyphAlignment.diff's pairing decision trivial (one
+      // slot, no insert/delete degenerate points), so a bounds
+      // comparison isn't sensitive to *which* equally-good alignment
+      // gets picked, only to whether the shape actually held steady.
+      const Duration duration = Duration(milliseconds: 1000);
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'H'),
+        ),
+      );
+      await tester.pump();
 
-        await tester.pumpWidget(
-          buildApp(
-            target: TextSource(font: font, text: 'O'),
-            duration: duration,
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400)); // mid-flight
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'O'),
+          duration: duration,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400)); // mid-flight
 
-        final double tBefore = currentFrame(tester).t;
-        expect(tBefore, greaterThan(0.0));
-        expect(tBefore, lessThan(1.0));
-        final ui.Rect boundsBefore = currentBounds(tester);
+      final double tBefore = currentFrame(tester).t;
+      expect(tBefore, greaterThan(0.0));
+      expect(tBefore, lessThan(1.0));
+      final ui.Rect boundsBefore = currentBounds(tester);
 
-        // A brand-new, non-const MorphOptions instance lands mid-flight
-        // with the target unchanged — this alone used to be enough to
-        // discard the in-progress morph (see the "else if" branch in
-        // `didUpdateWidget` before this fix).
-        await tester.pumpWidget(
-          buildApp(
-            target: TextSource(font: font, text: 'O'),
-            duration: duration,
-            options: const MorphOptions(idlePulseAmount: 0.1),
-          ),
-        );
-        await tester.pump();
+      // A brand-new, non-const MorphOptions instance lands mid-flight
+      // with the target unchanged — this alone used to be enough to
+      // discard the in-progress morph (see the "else if" branch in
+      // `didUpdateWidget` before this fix).
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'O'),
+          duration: duration,
+          options: const MorphOptions(idlePulseAmount: 0.1),
+        ),
+      );
+      await tester.pump();
 
-        final double tAfter = currentFrame(tester).t;
-        final ui.Rect boundsAfter = currentBounds(tester);
-        final ui.Rect settledO = TextMorph(
-          font: font,
-          from: 'O',
-          to: 'O',
-          fontSize: _fontSize,
-        ).pathAt(0).getBounds();
+      final double tAfter = currentFrame(tester).t;
+      final ui.Rect boundsAfter = currentBounds(tester);
+      final ui.Rect settledO = TextMorph(
+        font: font,
+        from: 'O',
+        to: 'O',
+        fontSize: _fontSize,
+      ).pathAt(0).getBounds();
 
-        expect(
-          tAfter,
-          0.0,
-          reason: 'an interruption restarts the (new) transition at t=0',
-        );
-        expectBoundsClose(
-          boundsAfter,
-          boundsBefore,
-          reason:
-              'must continue from the on-screen shape, not snap to the '
-              'destination just because a new MorphOptions instance '
-              'compared unequal to the old one',
-        );
-        expect(boundsAfter == settledO, isFalse);
-      },
-    );
+      expect(
+        tAfter,
+        0.0,
+        reason: 'an interruption restarts the (new) transition at t=0',
+      );
+      expectBoundsClose(
+        boundsAfter,
+        boundsBefore,
+        reason:
+            'must continue from the on-screen shape, not snap to the '
+            'destination just because a new MorphOptions instance '
+            'compared unequal to the old one',
+      );
+      expect(boundsAfter == settledO, isFalse);
+    });
 
     testWidgets(
       'exposes target text as a Semantics label, since CustomPaint alone '
@@ -285,7 +291,9 @@ void main() {
       (WidgetTester tester) async {
         final SemanticsHandle handle = tester.ensureSemantics();
         await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'Hello')),
+          buildApp(
+            target: TextSource(font: font, text: 'Hello'),
+          ),
         );
         await tester.pump();
 
@@ -294,26 +302,134 @@ void main() {
       },
     );
 
+    testWidgets('a real target change while at rest still starts a fresh, '
+        'non-interrupted transition from the previous target', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'Hi'),
+        ),
+      );
+      await tester.pump();
+      expect(currentFrame(tester).t, 1.0);
+
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'World'),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        currentFrame(tester).t,
+        lessThan(1.0),
+        reason: 'a real target change must (re)start the animation',
+      );
+    });
+
     testWidgets(
-      'a real target change while at rest still starts a fresh, '
-      'non-interrupted transition from the previous target',
+      'respects MediaQuery.textScaler like Text does, including a scale '
+      'change alone with no other field changing',
       (WidgetTester tester) async {
+        final TextSource target = TextSource(font: font, text: 'A');
         await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'Hi')),
+          buildApp(target: target, textScaler: TextScaler.noScaling),
         );
         await tester.pump();
-        expect(currentFrame(tester).t, 1.0);
+        final ui.Rect unscaledBounds = currentBounds(tester);
 
         await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'World')),
+          buildApp(target: target, textScaler: const TextScaler.linear(2.0)),
         );
         await tester.pump();
+        final ui.Rect scaledBounds = currentBounds(tester);
 
         expect(
           currentFrame(tester).t,
-          lessThan(1.0),
-          reason: 'a real target change must (re)start the animation',
+          1.0,
+          reason: 'target never changed, so nothing should be animating',
         );
+        expect(scaledBounds.width, greaterThan(unscaledBounds.width * 1.5));
+      },
+    );
+
+    testWidgets(
+      'paintBuilder replaces the flat color fill and is handed the bounds '
+      'of whatever it is painting',
+      (WidgetTester tester) async {
+        int callCount = 0;
+        ui.Rect? capturedBounds;
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'H'),
+            paintBuilder: (ui.Rect bounds) {
+              callCount++;
+              capturedBounds = bounds;
+              return Paint()..color = const Color(0xFF00FF00);
+            },
+          ),
+        );
+        await tester.pump();
+
+        final dynamic painter = tester
+            .widget<CustomPaint>(
+              find.descendant(
+                of: find.byType(MorphingText),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .painter;
+        final ui.PictureRecorder recorder = ui.PictureRecorder();
+        final Canvas canvas = Canvas(recorder);
+        // ignore: avoid_dynamic_calls
+        painter.paint(canvas, const Size(400, 400));
+        recorder.endRecording();
+
+        expect(callCount, greaterThan(0));
+        expect(capturedBounds, isNotNull);
+        expect(capturedBounds!.isEmpty, isFalse);
+      },
+    );
+
+    testWidgets(
+      'announceChanges sets Semantics.liveRegion so target changes can be '
+      'announced without focus; defaults to false',
+      (WidgetTester tester) async {
+        final SemanticsHandle handle = tester.ensureSemantics();
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'Hi'),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Hi'))
+              .getSemanticsData()
+              .flagsCollection
+              .isLiveRegion,
+          isFalse,
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'Hi'),
+            announceChanges: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('Hi'))
+              .getSemanticsData()
+              .flagsCollection
+              .isLiveRegion,
+          isTrue,
+        );
+
+        handle.dispose();
       },
     );
   });

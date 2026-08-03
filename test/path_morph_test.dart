@@ -22,6 +22,22 @@ Contour _squareContour(double left, double top, double right, double bottom) {
   );
 }
 
+Contour _triangleContour(double left, double top, double right, double bottom) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo((left + right) / 2, top),
+    LineTo(right, bottom),
+    LineTo(left, bottom),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
 /// Same square, traced in the opposite direction — i.e. a hole cut into an
 /// outer contour built by [_squareContour] with the same corners.
 Contour _holeSquareContour(
@@ -205,6 +221,57 @@ void main() {
       expect(noThreshold.unmatchedFraction, closeTo(2 / 3, 0.001));
     });
 
+    test('matchedShapeDissimilarity is 0 for congruent matched shapes, and '
+        'rises with how differently-shaped (not just how differently '
+        'positioned) the matched pair actually is', () {
+      final Contour square = _squareContour(0, 0, 20, 20);
+      final Contour sameSquareElsewhere = _squareContour(100, 100, 120, 120);
+      final Contour triangle = _triangleContour(0, 0, 20, 20);
+      // Same width as `square`, but much taller and thinner overall —
+      // a silhouette that barely overlaps `square` once both are
+      // recentered and rescaled to the same area.
+      final Contour needle = _squareContour(0, 0, 2, 40);
+
+      // Identical shape, just moved: unmatchedFraction's companion
+      // metric must not conflate position with shape.
+      expect(
+        PathMorph(
+          from: <Contour>[square],
+          to: <Contour>[sameSquareElsewhere],
+        ).matchedShapeDissimilarity,
+        0.0,
+      );
+
+      final double squareToTriangle = PathMorph(
+        from: <Contour>[square],
+        to: <Contour>[triangle],
+      ).matchedShapeDissimilarity;
+      final double squareToNeedle = PathMorph(
+        from: <Contour>[square],
+        to: <Contour>[needle],
+      ).matchedShapeDissimilarity;
+
+      expect(squareToTriangle, greaterThan(0.0));
+      expect(
+        squareToNeedle,
+        greaterThan(squareToTriangle),
+        reason:
+            'a needle-thin rectangle looks less like a square than a '
+            'same-bounds triangle does',
+      );
+    });
+
+    test(
+      'matchedShapeDissimilarity is 0 when there are no matched pairs at all',
+      () {
+        final PathMorph morph = PathMorph(
+          from: <Contour>[_squareContour(0, 0, 10, 10)],
+          to: const <Contour>[],
+        );
+        expect(morph.matchedShapeDissimilarity, 0.0);
+      },
+    );
+
     test(
       'contourTimingOffset delays the hole group relative to the solid group',
       () {
@@ -283,7 +350,9 @@ void main() {
         _squareContour(0, 0, 20, 20),
         _holeSquareContour(5, 5, 15, 15),
       ];
-      final List<Contour> to = <Contour>[_squareContour(1000, 1000, 1020, 1020)];
+      final List<Contour> to = <Contour>[
+        _squareContour(1000, 1000, 1020, 1020),
+      ];
       final PathMorph morph = PathMorph(from: from, to: to);
 
       // By t=0.5 the hole has only shrunk ~29% around its own static
@@ -449,7 +518,12 @@ void main() {
       final double smallSide = math.sqrt(90);
       final List<Contour> from = <Contour>[
         _squareContour(0, 0, 10, 10), // area 100, near x=0.
-        _squareContour(100, 100, 100 + smallSide, 100 + smallSide), // area 90, near x=100.
+        _squareContour(
+          100,
+          100,
+          100 + smallSide,
+          100 + smallSide,
+        ), // area 90, near x=100.
       ];
       final List<Contour> to = <Contour>[
         _squareContour(0, 0, smallSide, smallSide), // area 90, near x=0.
@@ -461,19 +535,22 @@ void main() {
       expect(
         mid.contains(const ui.Offset(5, 5)),
         isTrue,
-        reason: 'the x=0 cluster morphs in place between its own two '
+        reason:
+            'the x=0 cluster morphs in place between its own two '
             'nested squares',
       );
       expect(
         mid.contains(const ui.Offset(105, 105)),
         isTrue,
-        reason: 'the x=100 cluster morphs in place between its own two '
+        reason:
+            'the x=100 cluster morphs in place between its own two '
             'nested squares',
       );
       expect(
         mid.contains(const ui.Offset(55, 55)),
         isFalse,
-        reason: 'no contour should be caught mid-flight crossing the '
+        reason:
+            'no contour should be caught mid-flight crossing the '
             'canvas between the two clusters',
       );
     });

@@ -27,6 +27,20 @@ import 'contour_ops.dart';
 /// baked into its contours' coordinates) — the algorithm doesn't know or
 /// care which; matching is purely geometric.
 ///
+/// ### Extensibility
+///
+/// Unlike [MorphSource] (an explicit extension point for new *inputs*, e.g.
+/// an SVG-backed [ShapeSource]), contour *pairing* itself has no such hook:
+/// [_matchByProximity]'s centroid/area cost and [_classifyHoles]'s nesting
+/// test are the only strategy on offer, with no way for a caller to supply
+/// semantic pairing hints (e.g. "this contour of icon A corresponds to that
+/// contour of icon B" via matching SVG `id`s) instead of relying purely on
+/// geometric proximity. This is a deliberate scope limit, not an oversight —
+/// but it means a [ShapeSource]-to-[ShapeSource] morph between two icons
+/// whose visually-corresponding parts don't happen to be each other's
+/// nearest geometric match (in centroid distance and area) will pair
+/// something else instead, with no override available.
+///
 /// ### Performance
 ///
 /// Pairing/alignment (`_classifyHoles`'s nesting test, `_matchByProximity`'s
@@ -78,12 +92,44 @@ class PathMorph {
   /// the other side (and so grow/shrink from a point rather than morphing
   /// between two real shapes). Used by `MorphStyle.auto` to decide whether
   /// a pair is similar enough to shape-morph or should cross-fade instead.
+  ///
+  /// This only measures pairing *coverage*, not how different the pairs
+  /// that *did* get matched actually look — see [matchedShapeDissimilarity]
+  /// for that.
   double get unmatchedFraction {
     if (_pairs.isEmpty) return 0.0;
     final int unmatched = _pairs
         .where((_ContourPair pair) => pair.kind != _PairKind.matched)
         .length;
     return unmatched / _pairs.length;
+  }
+
+  /// How different, on average, this path's *matched* contour pairs look
+  /// from each other — unlike [unmatchedFraction], which only measures
+  /// whether a pair exists at all, not how similar it is.
+  ///
+  /// A single solid contour morphing into another single solid contour
+  /// (e.g. "O" -> "L") has `unmatchedFraction == 0` regardless of how
+  /// different the two letterforms actually are, since both sides have
+  /// exactly one contour to pair against the other — `unmatchedFraction`
+  /// alone can't tell a near-identical shape from a completely different
+  /// one. This metric measures that directly: for each matched pair, the
+  /// average distance each of [alignContourPair]'s corresponding vertices
+  /// must travel, normalized by that pair's own size (`sqrt(area)`, so a
+  /// large glyph and a tiny accent are judged on the same relative scale)
+  /// — then averaged across all matched pairs. `0` means every matched
+  /// pair is (close to) the exact same shape; larger values mean the
+  /// matched shapes differ more, unbounded above in principle (e.g. a
+  /// point turning into a shape far from its own centroid could exceed
+  /// `1`) but in practice landing well under `1` for ordinary letterform
+  /// pairs and approaching or exceeding it for pairs that look nothing
+  /// alike.
+  double get matchedShapeDissimilarity {
+    final Iterable<double> residuals = _pairs
+        .where((_ContourPair pair) => pair.kind == _PairKind.matched)
+        .map((_ContourPair pair) => pair.dissimilarity);
+    if (residuals.isEmpty) return 0.0;
+    return residuals.reduce((double a, double b) => a + b) / residuals.length;
   }
 
   /// Returns the interpolated outline at `t`, where `t = 0` reproduces the
@@ -389,6 +435,16 @@ class PathMorph {
         b: b,
         windingB: toGroup[toIndex].winding,
       );
+      // Computed before `_densifyForWobble` subdivides further: extra
+      // interpolated points along the same curve wouldn't change the
+      // *shape* being measured, only how finely it's sampled, and doing
+      // this first keeps the result independent of `selfWobbleDetour`.
+      final double dissimilarity = _shapeDissimilarity(
+        alignedA,
+        alignedB,
+        fromGroup[fromIndex].signedArea.abs(),
+        toGroup[toIndex].signedArea.abs(),
+      );
       if (selfWobbleDetour != 0) {
         (alignedA, alignedB) = _densifyForWobble(alignedA, alignedB);
       }
@@ -404,6 +460,7 @@ class PathMorph {
             selfWobbleDetour,
             wobbleRandom,
           ),
+          dissimilarity: dissimilarity,
         ),
       );
     }
@@ -558,6 +615,84 @@ class PathMorph {
   static ui.Offset _centroidOf(Contour c) =>
       _averageOf(cubicContourFromContour(c).vertices);
 
+  // Grid resolution for `_shapeDissimilarity`'s silhouette-overlap sampling
+  // — coarse enough to stay cheap at construction time (a fixed
+  // `_iouGridSize` * `_iouGridSize` point-in-polygon tests per matched pair,
+  // regardless of the pair's own vertex count), fine enough to separate
+  // "basically the same outline" from "a different letterform" reliably.
+  static const int _iouGridSize = 24;
+
+  /// How different [alignedA] and [alignedB] actually *look*, as `1 -`
+  /// their intersection-over-union area ratio once both are recentered on
+  /// their own centroid and uniformly rescaled to the same area — i.e. pure
+  /// silhouette shape, ignoring position and size. `0` means the two
+  /// outlines are (close to) congruent once normalized this way; `1` means
+  /// they don't overlap at all when superimposed.
+  ///
+  /// This deliberately does *not* reuse [alignContourPair]'s per-vertex
+  /// correspondence (`vertices[i]` <-> `vertices[i]`): that correspondence
+  /// is chosen to minimize *interpolation* travel distance for whatever
+  /// vertex density [matchSegmentCount] happened to produce, not to
+  /// measure shape similarity, and can disagree sharply with it — e.g. a
+  /// contour with few, evenly-spaced vertices matched against one with
+  /// several tightly-clustered vertices (concave notches) can score a
+  /// large per-vertex travel distance despite the two silhouettes actually
+  /// looking reasonably alike once overlaid, simply because the point
+  /// correspondence chosen for interpolation isn't a point correspondence
+  /// that respects visual features. Sampling silhouette overlap on a fixed
+  /// grid instead measures the same thing a human comparing the two
+  /// outlines side by side effectively would, independent of how densely
+  /// or unevenly either side happened to be subdivided.
+  ///
+  /// See [PathMorph.matchedShapeDissimilarity].
+  static double _shapeDissimilarity(
+    CubicContour alignedA,
+    CubicContour alignedB,
+    double areaA,
+    double areaB,
+  ) {
+    final List<ui.Offset> verticesA = alignedA.vertices;
+    final List<ui.Offset> verticesB = alignedB.vertices;
+    if (verticesA.isEmpty || verticesB.isEmpty) return 0.0;
+
+    final double scaleA = math.sqrt(math.max(areaA, 1e-6));
+    final double scaleB = math.sqrt(math.max(areaB, 1e-6));
+    final ui.Offset centroidA = _averageOf(verticesA);
+    final ui.Offset centroidB = _averageOf(verticesB);
+    final List<ui.Offset> normalizedA = <ui.Offset>[
+      for (final ui.Offset v in verticesA) (v - centroidA) / scaleA,
+    ];
+    final List<ui.Offset> normalizedB = <ui.Offset>[
+      for (final ui.Offset v in verticesB) (v - centroidB) / scaleB,
+    ];
+
+    double minX = double.infinity, minY = double.infinity;
+    double maxX = -double.infinity, maxY = -double.infinity;
+    for (final ui.Offset v in <ui.Offset>[...normalizedA, ...normalizedB]) {
+      minX = math.min(minX, v.dx);
+      minY = math.min(minY, v.dy);
+      maxX = math.max(maxX, v.dx);
+      maxY = math.max(maxY, v.dy);
+    }
+    if (maxX <= minX || maxY <= minY) return 0.0;
+
+    int intersection = 0;
+    int union = 0;
+    for (int gy = 0; gy < _iouGridSize; gy++) {
+      final double y = minY + (maxY - minY) * (gy + 0.5) / _iouGridSize;
+      for (int gx = 0; gx < _iouGridSize; gx++) {
+        final double x = minX + (maxX - minX) * (gx + 0.5) / _iouGridSize;
+        final ui.Offset p = ui.Offset(x, y);
+        final bool inA = _isInsidePolygon(p, normalizedA);
+        final bool inB = _isInsidePolygon(p, normalizedB);
+        if (inA || inB) union++;
+        if (inA && inB) intersection++;
+      }
+    }
+    if (union == 0) return 0.0;
+    return 1 - (intersection / union);
+  }
+
   // Minimum vertex density for the self-wobble detour's sampled sine wave
   // — see ARCHITECTURE_REVIEW.md #8. `_maxWobbleLobes` matches
   // `_buildDetour`'s `2 + wobbleRandom.nextInt(4)` draw (2..5);
@@ -639,7 +774,14 @@ enum _PairGroup { solid, hole }
 enum _PairKind { matched, growing, shrinking }
 
 class _ContourPair {
-  const _ContourPair(this.from, this.to, this.kind, this.group, {this.detour});
+  const _ContourPair(
+    this.from,
+    this.to,
+    this.kind,
+    this.group, {
+    this.detour,
+    this.dissimilarity = 0.0,
+  });
   final CubicContour from;
   final CubicContour to;
   final _PairKind kind;
@@ -648,6 +790,12 @@ class _ContourPair {
   /// The self-wobble detour's (midpoint, "to") pair — see
   /// [PathMorph._buildDetour]. Only ever set for [_PairKind.matched] pairs.
   final (CubicContour, CubicContour)? detour;
+
+  /// See [PathMorph.matchedShapeDissimilarity]. Only ever set (non-zero)
+  /// for [_PairKind.matched] pairs — a pair with no counterpart has no
+  /// "how similar" question to answer; its existence is already counted by
+  /// [PathMorph.unmatchedFraction].
+  final double dissimilarity;
 }
 
 /// Builds a [ui.Path] from a set of [contours] by wrapping them in a
