@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:glyph_path/glyph_path.dart';
 
+import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
 import 'text_morph.dart';
@@ -45,6 +46,7 @@ class MorphingText extends StatefulWidget {
     this.stagger = 0.0,
     this.options = const MorphOptions(),
     this.announceChanges = false,
+    this.cache,
   }) : assert(strokeWidth > 0, 'strokeWidth must be positive');
 
   /// The parsed font providing glyph outlines and reference line metrics.
@@ -126,6 +128,19 @@ class MorphingText extends StatefulWidget {
   /// can get chatty if [target] changes often, so opt in deliberately
   /// rather than assuming it's always wanted.
   final bool announceChanges;
+
+  /// Reuses previously-built [PathMorph] geometry across repeated
+  /// transitions that happen to morph the same glyph pair(s) again under
+  /// the same [options] — e.g. a numeric ticker replaying "8" -> "9" on
+  /// every tick, or a search-suggestion list replaying the same candidate
+  /// strings as a user edits their query. `null` (the default) never
+  /// caches, matching this widget's behavior before [MorphCache] existed.
+  ///
+  /// Construct one [MorphCache] instance and store it for as long as you
+  /// want cache hits to span (e.g. a field on the state that owns this
+  /// widget) — the same way [font] itself is parsed once and reused rather
+  /// than rebuilt every frame. See [MorphCache] for sizing guidance.
+  final MorphCache? cache;
 
   @override
   State<MorphingText> createState() => _MorphingTextState();
@@ -220,6 +235,7 @@ class _MorphingTextState extends State<MorphingText>
       style: widget.style,
       stagger: widget.stagger,
       options: widget.options,
+      cache: widget.cache,
     );
   }
 

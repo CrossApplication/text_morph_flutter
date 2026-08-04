@@ -48,6 +48,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   different size than `to` so a transition can animate a size change
   alongside the shape instead of only ever rendering both endpoints at one
   shared size.
+- `MorphCache`, an opt-in, `cacherine`-backed cache for `PathMorph`'s
+  one-time contour pairing/alignment cost, reused across repeated
+  transitions that morph the same glyph pair(s) again under the same
+  `MorphOptions` — aimed at high-churn/high-character-count content like a
+  dashboard numeric ticker (the same digit-to-digit transitions recur every
+  tick) or a search-suggestion list (the same candidate substrings recur as
+  a query is edited back and forth). Pass one to `MorphingText.cache` or
+  `TextMorph.between`'s new `cache` parameter; `null` (the default) never
+  caches, matching prior behavior exactly.
 
 ### Fixed
 

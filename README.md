@@ -69,9 +69,20 @@ currently displayed and animates between them.
 - **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
   engine `MorphingText` is built on, exported for callers who want to drive
   their own `CustomPainter` instead of using the widget directly.
+- **`MorphCache`** — an opt-in, `cacherine`-backed cache for `PathMorph`'s
+  most expensive per-transition work (contour pairing/alignment). Pass one
+  instance to `MorphingText.cache` (or `TextMorph.between`'s `cache`
+  parameter) when your content replays the same glyph-pair transitions
+  often — a dashboard numeric ticker (the same digit-to-digit transitions
+  recur every tick) or a search-suggestion list (the same candidate
+  substrings recur as a query is edited back and forth) are the two cases
+  it's aimed at. Construct and reuse one instance the same way you reuse a
+  `Font`; see the class doc for sizing guidance. `null` (the default) never
+  caches, matching this package's behavior before `MorphCache` existed.
 
 See the `example/text_morph_demo` app for a fuller demo (presets, alignment
-modes, idle pulse / wobble sliders, shape morphing).
+modes, idle pulse / wobble sliders, shape morphing, and — via the app bar's
+speed/search icons — the ticker and search-suggestion `MorphCache` demos).
 
 ## Known limitations
 
@@ -86,13 +97,16 @@ modes, idle pulse / wobble sliders, shape morphing).
   `MediaQuery.textScaler` the same way `Text` does, and offers an opt-in
   `announceChanges` flag (`Semantics.liveRegion`) for content that changes
   off-focus (e.g. a live search preview).
-- **Performance scales with contour/vertex count, with no caching.** Every
-  frame re-runs the shape's path-boolean compositing from scratch; this is
-  comfortably fast for the short strings and moderate shape complexity
-  typical UI text/icon morphs involve, but a very long `GlyphAlignment
-  .wholePath` string or a very high-vertex-count `ShapeSource` has no
-  incremental-update path to fall back on. See `PathMorph`/`TextMorph`'s
-  own doc comments for the specific costs.
+- **Performance scales with contour/vertex count; per-frame compositing is
+  never cached.** Every frame re-runs the shape's path-boolean compositing
+  from scratch; this is comfortably fast for the short strings and moderate
+  shape complexity typical UI text/icon morphs involve, but a very long
+  `GlyphAlignment.wholePath` string or a very high-vertex-count
+  `ShapeSource` has no incremental-update path to fall back on. See
+  `PathMorph`/`TextMorph`'s own doc comments for the specific costs. The
+  one-time, per-transition cost of building each glyph pair's `PathMorph`
+  (contour pairing/alignment, not the per-frame compositing) *can* be
+  cached across repeated transitions via `MorphCache` — see above.
 - **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
   `glyph_path_flutter` dependency is now a normal pub.dev version constraint,
   so publishing this package to pub.dev is otherwise unblocked.

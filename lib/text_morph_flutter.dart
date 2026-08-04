@@ -2,6 +2,7 @@
 /// and `glyph_path_flutter`.
 library;
 
+export 'src/morph_cache.dart' show MorphCache;
 export 'src/morph_options.dart' show GlyphAlignment, MorphOptions, MorphStyle;
 export 'src/morph_source.dart' show MorphSource, ShapeSource, TextSource;
 export 'src/morphing_text.dart' show MorphingText;

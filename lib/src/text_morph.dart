@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/animation.dart' show Curve;
 import 'package:glyph_path/glyph_path.dart';
 
+import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
 import 'path_morph.dart';
@@ -113,6 +114,7 @@ class TextMorph {
     MorphStyle style = MorphStyle.shape,
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
+    MorphCache? cache,
   }) {
     return TextMorph.between(
       from: TextSource(font: font, text: from),
@@ -121,6 +123,7 @@ class TextMorph {
       style: style,
       stagger: stagger,
       options: options,
+      cache: cache,
     );
   }
 
@@ -142,6 +145,16 @@ class TextMorph {
   /// [from]/[to] aren't both [TextSource] (see the class doc), since
   /// neither case has more than one slot to stagger. [options] holds the
   /// detailed thresholds described on [MorphOptions].
+  ///
+  /// [cache], if supplied, reuses a previously-built [PathMorph] instead of
+  /// re-running its contour pairing/alignment whenever this call's glyph
+  /// pair(s) — under `GlyphAlignment.wholePath`, the two whole flattened
+  /// sources; otherwise each per-glyph pair — exactly match ones already
+  /// cached, under the same [MorphOptions] and font size(s). `null` (the
+  /// default) never caches, matching this method's behavior before
+  /// [MorphCache] existed. See [MorphCache] for when this is worth passing —
+  /// content like a numeric ticker or a search-suggestion list that
+  /// replays the same transitions repeatedly.
   factory TextMorph.between({
     required MorphSource from,
     required MorphSource to,
@@ -150,10 +163,12 @@ class TextMorph {
     MorphStyle style = MorphStyle.shape,
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
+    MorphCache? cache,
   }) {
     assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
+    final double resolvedFromFontSize = fromFontSize ?? fontSize;
     final List<GlyphPathResult> fromGlyphs = from.resolveElements(
-      fromFontSize ?? fontSize,
+      resolvedFromFontSize,
     );
     final List<GlyphPathResult> toGlyphs = to.resolveElements(fontSize);
 
@@ -173,8 +188,23 @@ class TextMorph {
             effectiveStyle,
             options,
             stagger,
+            from.font,
+            to.font,
+            resolvedFromFontSize,
+            fontSize,
+            cache,
           )
-        : _buildWholePathSlots(fromGlyphs, toGlyphs, effectiveStyle, options);
+        : _buildWholePathSlots(
+            fromGlyphs,
+            toGlyphs,
+            effectiveStyle,
+            options,
+            from,
+            to,
+            resolvedFromFontSize,
+            fontSize,
+            cache,
+          );
 
     return TextMorph._(
       slots: slots,
@@ -190,6 +220,11 @@ class TextMorph {
     MorphStyle style,
     MorphOptions options,
     double stagger,
+    Font fromFont,
+    Font toFont,
+    double fromFontSize,
+    double toFontSize,
+    MorphCache? cache,
   ) {
     final List<_AlignOp> ops = options.alignment == GlyphAlignment.byIndex
         ? _byIndexAlignment(fromGlyphs.length, toGlyphs.length)
@@ -206,6 +241,11 @@ class TextMorph {
           options,
           _staggerWindow(i, slotCount, stagger, options.staggerCurve),
           i,
+          fromFont,
+          toFont,
+          fromFontSize,
+          toFontSize,
+          cache,
         ),
     ];
   }
@@ -222,6 +262,11 @@ class TextMorph {
     List<GlyphPathResult> toGlyphs,
     MorphStyle style,
     MorphOptions options,
+    MorphSource from,
+    MorphSource to,
+    double fromFontSize,
+    double toFontSize,
+    MorphCache? cache,
   ) {
     final GlyphPathResult wholeFrom = _wholePath(_flattenGlyphs(fromGlyphs));
     final GlyphPathResult wholeTo = _wholePath(_flattenGlyphs(toGlyphs));
@@ -231,7 +276,7 @@ class TextMorph {
       return <_Slot>[_Slot.crossFade(wholeFrom, wholeTo, window)];
     }
 
-    final PathMorph morph = PathMorph(
+    PathMorph buildMorph() => PathMorph(
       from: wholeFrom.contours,
       to: wholeTo.contours,
       holeAreaRatioThreshold: options.holeAreaRatioThreshold,
@@ -240,6 +285,28 @@ class TextMorph {
       selfWobbleDetour: options.selfWobbleDetour,
       selfWobbleSeed: options.selfWobbleSeed,
     );
+    // Keyed by `from`/`to` themselves rather than their resolved contours:
+    // a `TextSource` compares by (font, text) — cheap value equality — and a
+    // `ShapeSource` compares by identity, which is exactly the "build once,
+    // reuse the instance" pattern its own doc comment already asks callers
+    // to follow, so reusing the same pair of `ShapeSource`s (e.g. toggling
+    // between two fixed icons) hits this cache for free.
+    final PathMorph morph = cache == null
+        ? buildMorph()
+        : cache.getOrBuild(
+            (
+              from,
+              to,
+              fromFontSize,
+              toFontSize,
+              options.holeAreaRatioThreshold,
+              options.contourTimingOffset,
+              options.useAreaCorrectedPop,
+              options.selfWobbleDetour,
+              options.selfWobbleSeed,
+            ),
+            buildMorph,
+          );
     final bool crossFade =
         style == MorphStyle.auto &&
         _exceedsDissimilarityThreshold(morph, options);
@@ -506,22 +573,51 @@ class TextMorph {
     MorphOptions options,
     (double, double) window,
     int slotIndex,
+    Font fromFont,
+    Font toFont,
+    double fromFontSize,
+    double toFontSize,
+    MorphCache? cache,
   ) {
+    // Each glyph gets its own PathMorph, which would otherwise all draw the
+    // identical "first" wobble lobe count/phase from a freshly-seeded
+    // Random — offsetting by the slot's position gives different letters
+    // different wobbles while staying reproducible for a given seed.
+    final int effectiveWobbleSeed =
+        options.selfWobbleSeed ^ (slotIndex * 0x9e3779b1);
+
     PathMorph morphOf(GlyphPathResult from, GlyphPathResult to) {
-      return PathMorph(
+      PathMorph build() => PathMorph(
         from: from.contours,
         to: to.contours,
         holeAreaRatioThreshold: options.holeAreaRatioThreshold,
         contourTimingOffset: options.contourTimingOffset,
         useAreaCorrectedPop: options.useAreaCorrectedPop,
         selfWobbleDetour: options.selfWobbleDetour,
-        // Each glyph gets its own PathMorph, which would otherwise all
-        // draw the identical "first" wobble lobe count/phase from a
-        // freshly-seeded Random — offsetting by the slot's position
-        // gives different letters different wobbles while staying
-        // reproducible for a given seed.
-        selfWobbleSeed: options.selfWobbleSeed ^ (slotIndex * 0x9e3779b1),
+        selfWobbleSeed: effectiveWobbleSeed,
       );
+      if (cache == null) return build();
+      // Keyed by each glyph's own source character(s) rather than the
+      // glyphs' index within `fromGlyphs`/`toGlyphs`: unrelated `TextMorph`
+      // builds (e.g. two different digit transitions in a ticker, or two
+      // different candidate strings in a suggestion list) very often share
+      // individual glyph pairs — "8" -> "9" recurs across many ticks
+      // regardless of which glyph slot it lands in — and this key lets
+      // every one of them hit the same cached PathMorph.
+      final Object key = (
+        fromFont,
+        toFont,
+        from.sourceText,
+        to.sourceText,
+        fromFontSize,
+        toFontSize,
+        options.holeAreaRatioThreshold,
+        options.contourTimingOffset,
+        options.useAreaCorrectedPop,
+        options.selfWobbleDetour,
+        effectiveWobbleSeed,
+      );
+      return cache.getOrBuild(key, build);
     }
 
     switch (op) {
