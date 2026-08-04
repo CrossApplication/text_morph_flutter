@@ -33,6 +33,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `dissimilarityThreshold` — see its doc comment for why enabling it
   indiscriminately would cross-fade many ordinary same-script letter pairs
   this package exists to shape-morph directly.
+- `MorphingText.color` now morphs from whatever color was previously
+  displayed whenever it changes, over the same `duration`/timeline as the
+  shape morph, instead of snapping instantly — including continuing
+  correctly from the actual on-screen color if a new color change
+  interrupts one already in flight.
+- `MorphingText.strokeColor`/`strokeWidth`, an opt-in stroke drawn on top of
+  the fill that morphs the same way `color` does — including fading
+  smoothly in/out when `strokeColor` changes to/from `null` rather than
+  popping.
+- `MorphingText.strokePaintBuilder`, the stroke counterpart to
+  `paintBuilder`.
+- `TextMorph.between`'s `fromFontSize` parameter, letting `from` resolve at a
+  different size than `to` so a transition can animate a size change
+  alongside the shape instead of only ever rendering both endpoints at one
+  shared size.
 
 ### Fixed
 
@@ -49,9 +64,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   mid-flight — `MorphOptions` previously had no `==`, so every such instance
   compared unequal to the last one and forced a snap to the destination
   shape.
+- A `target` change paired with a `fontSize` change now animates the size
+  alongside the shape morph instead of snapping `from` to the new size the
+  instant the transition starts, which made the size change invisible.
 
 ### Changed
 
+- `MorphingText.paintBuilder` now takes `(Rect bounds, double t)` instead of
+  just `(Rect bounds)`, so a caller building its own paint (e.g. a
+  gradient's stops) can morph it in step with the shape the same way `color`
+  now does.
 - `TextMorph.pathAt`/`frameAt` skip the boolean union for the first
   shape-rendered slot (unioning with an empty path was a no-op that still
   paid for a full Skia path-boolean pass every frame).

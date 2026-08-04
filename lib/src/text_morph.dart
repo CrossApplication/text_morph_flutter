@@ -127,6 +127,13 @@ class TextMorph {
   /// Builds a morph from [from] to [to] — any combination of [TextSource]
   /// and [ShapeSource] — resolved at [fontSize]'s reference scale.
   ///
+  /// [from] is resolved at [fromFontSize] instead whenever it differs from
+  /// [fontSize] — [pathAt]/[frameAt] then animate the size change alongside
+  /// the shape, the same lerp that already carries every other geometry
+  /// difference between the two sides, rather than snapping to the new size
+  /// the instant the transition starts. Defaults to [fontSize] (no size
+  /// animation) when omitted.
+  ///
   /// [style] chooses the overall rendering approach (see [MorphStyle]);
   /// [stagger] is the fraction of the animation spent staggering per-glyph
   /// start times across the string (`0` = every glyph animates in lockstep,
@@ -139,12 +146,15 @@ class TextMorph {
     required MorphSource from,
     required MorphSource to,
     required double fontSize,
+    double? fromFontSize,
     MorphStyle style = MorphStyle.shape,
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
   }) {
     assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
-    final List<GlyphPathResult> fromGlyphs = from.resolveElements(fontSize);
+    final List<GlyphPathResult> fromGlyphs = from.resolveElements(
+      fromFontSize ?? fontSize,
+    );
     final List<GlyphPathResult> toGlyphs = to.resolveElements(fontSize);
 
     final int? fallback = options.lengthMismatchFallback;

@@ -35,14 +35,17 @@ class MorphingText extends StatefulWidget {
     required this.target,
     required this.fontSize,
     this.color = const Color(0xFF000000),
+    this.strokeColor,
+    this.strokeWidth = 1.0,
     this.paintBuilder,
+    this.strokePaintBuilder,
     this.duration = const Duration(milliseconds: 400),
     this.curve = Curves.easeInOut,
     this.style = MorphStyle.shape,
     this.stagger = 0.0,
     this.options = const MorphOptions(),
     this.announceChanges = false,
-  });
+  }) : assert(strokeWidth > 0, 'strokeWidth must be positive');
 
   /// The parsed font providing glyph outlines and reference line metrics.
   final Font font;
@@ -56,22 +59,45 @@ class MorphingText extends StatefulWidget {
   /// *rendered* size scales with the platform/user text-scale setting.
   final double fontSize;
 
-  /// Fill color for the glyph outlines. Ignored when [paintBuilder] is set.
+  /// Fill color for the glyph outlines, morphing from whatever [color] was
+  /// previously displayed whenever it changes — the same way [target] morphs
+  /// its shape — over [duration]. Ignored when [paintBuilder] is set.
   final Color color;
+
+  /// Stroke color for the glyph outlines. `null` (the default) draws no
+  /// stroke. Morphs the same way [color] does, including fading smoothly
+  /// in/out when it changes to/from `null` — an absent stroke lerps as a
+  /// fully transparent version of the present one rather than snapping.
+  /// Ignored when [strokePaintBuilder] is set.
+  final Color? strokeColor;
+
+  /// Stroke width used while a stroke is painted (see [strokeColor],
+  /// [strokePaintBuilder]). Morphs the same way [color] does.
+  final double strokeWidth;
 
   /// Builds the [Paint] used to fill the glyph outlines, given the bounds
   /// (in the same coordinate space as the outlines themselves) of whatever
   /// is being painted — the whole shape-morphed silhouette for the main
   /// fill, or a single glyph's `from`/`to` shape for each [MorphStyle.auto]
-  /// cross-fade. `null` (the default) fills flatly with [color] instead.
+  /// cross-fade — plus the current morph progress `t` in `[0, 1]`, so a
+  /// caller whose own paint depends on more than a single [color] (e.g. a
+  /// gradient's stops) can morph it in step with the shape. `null` (the
+  /// default) fills flatly with [color] instead.
   ///
   /// Lets a caller opt into anything a plain [Paint] can express —
-  /// gradients via a [Shader], strokes, shadows — instead of only a single
-  /// flat fill color, without [MorphingText] needing a dedicated field for
-  /// each. A cross-fading glyph's fade progress is applied by compositing
-  /// through a translucent layer around whatever [Paint] this builds, so
-  /// arbitrary paints (not just solid colors) fade correctly.
-  final Paint Function(Rect bounds)? paintBuilder;
+  /// gradients via a [Shader], shadows — instead of only a single flat fill
+  /// color, without [MorphingText] needing a dedicated field for each. A
+  /// cross-fading glyph's fade progress is applied by compositing through a
+  /// translucent layer around whatever [Paint] this builds, so arbitrary
+  /// paints (not just solid colors) fade correctly.
+  final Paint Function(Rect bounds, double t)? paintBuilder;
+
+  /// Builds the [Paint] used to stroke the glyph outlines, the same way
+  /// [paintBuilder] does for the fill — drawn on top of it, given the same
+  /// bounds and progress `t`. `null` (the default) strokes flatly with
+  /// [strokeColor] instead, or draws no stroke at all when [strokeColor] is
+  /// also `null`.
+  final Paint Function(Rect bounds, double t)? strokePaintBuilder;
 
   /// Duration of the morph animation triggered by a [text] change.
   final Duration duration;
@@ -120,8 +146,28 @@ class _MorphingTextState extends State<MorphingText>
   // system text-scale change even when no widget field changed at all (see
   // `didChangeDependencies`).
   late double _morphFontSize;
-  late double _ascender;
-  late double _descender;
+  // The line-metrics transition's endpoints — mirror `_fromColor`/`_toColor`
+  // below rather than a single fixed value, so the vertical centering offset
+  // (derived from these in `build()`) animates in step with the shape's own
+  // size change instead of snapping to the new fontSize's metrics the
+  // instant a transition starts, which would center a still-small "from"
+  // shape as if it already had the new, larger size.
+  late double _fromAscender;
+  late double _toAscender;
+  late double _fromDescender;
+  late double _toDescender;
+  // The color transition's endpoints — mirrors `_displayedTarget`/`_morph`'s
+  // from/to shape pair, but kept as plain values (rather than baked into a
+  // geometry object) since a color pair only ever needs `Color.lerp` at
+  // paint time. `_toColor` etc. double as "the color last intended", the
+  // same role `_displayedTarget` plays for shape, so a later change is
+  // compared against these rather than `oldWidget` directly.
+  late Color _fromColor;
+  late Color _toColor;
+  late Color? _fromStrokeColor;
+  late Color? _toStrokeColor;
+  late double _fromStrokeWidth;
+  late double _toStrokeWidth;
 
   double _resolvedFontSize(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(widget.fontSize);
@@ -147,18 +193,30 @@ class _MorphingTextState extends State<MorphingText>
       fontSize: widget.fontSize,
     );
     _morphFontSize = widget.fontSize;
-    _updateMetrics(widget.fontSize);
+    final (double ascender, double descender) = _metricsFor(widget.fontSize);
+    _fromAscender = ascender;
+    _toAscender = ascender;
+    _fromDescender = descender;
+    _toDescender = descender;
+    _fromColor = widget.color;
+    _toColor = widget.color;
+    _fromStrokeColor = widget.strokeColor;
+    _toStrokeColor = widget.strokeColor;
+    _fromStrokeWidth = widget.strokeWidth;
+    _toStrokeWidth = widget.strokeWidth;
   }
 
   TextMorph _buildMorph({
     required MorphSource from,
     required MorphSource to,
     required double fontSize,
+    double? fromFontSize,
   }) {
     return TextMorph.between(
       from: from,
       to: to,
       fontSize: fontSize,
+      fromFontSize: fromFontSize,
       style: widget.style,
       stagger: widget.stagger,
       options: widget.options,
@@ -176,7 +234,11 @@ class _MorphingTextState extends State<MorphingText>
     // `didUpdateWidget` already handled the same change this frame.
     final double resolvedFontSize = _resolvedFontSize(context);
     if (resolvedFontSize == _morphFontSize) return;
-    _rebuildFor(resolvedFontSize: resolvedFontSize, targetChanged: false);
+    _rebuildFor(
+      resolvedFontSize: resolvedFontSize,
+      targetChanged: false,
+      colorChanged: false,
+    );
   }
 
   @override
@@ -191,9 +253,17 @@ class _MorphingTextState extends State<MorphingText>
     // transition. See ARCHITECTURE_REVIEW.md #1.
     final bool metricsChanged =
         resolvedFontSize != _morphFontSize || widget.font != oldWidget.font;
+    // Compared against `_toColor` etc. (the color last intended), not
+    // `oldWidget`, for the same reason `targetChanged` above is compared
+    // against `_displayedTarget` — see its comment.
+    final bool colorChanged =
+        widget.color != _toColor ||
+        widget.strokeColor != _toStrokeColor ||
+        widget.strokeWidth != _toStrokeWidth;
     final bool needsRebuild =
         targetChanged ||
         metricsChanged ||
+        colorChanged ||
         widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
         widget.options != oldWidget.options;
@@ -202,6 +272,7 @@ class _MorphingTextState extends State<MorphingText>
       _rebuildFor(
         resolvedFontSize: resolvedFontSize,
         targetChanged: targetChanged,
+        colorChanged: colorChanged,
       );
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
@@ -219,41 +290,84 @@ class _MorphingTextState extends State<MorphingText>
   void _rebuildFor({
     required double resolvedFontSize,
     required bool targetChanged,
+    required bool colorChanged,
   }) {
     final bool interrupting = _controller.isAnimating;
     final MorphSource from = interrupting
         ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
         : _displayedTarget;
+    // `from` is native to `_morphFontSize` either way — the size at which
+    // `_displayedTarget` was last resting, or the size `_InterpolatedSnapshot`
+    // was itself baked at — so the new morph can animate the size change
+    // alongside the shape instead of snapping `from` to `resolvedFontSize`
+    // before the transition even starts.
     _morph = _buildMorph(
       from: from,
       to: widget.target,
       fontSize: resolvedFontSize,
+      fromFontSize: _morphFontSize,
     );
     _morphFontSize = resolvedFontSize;
     _displayedTarget = widget.target;
-    _updateMetrics(resolvedFontSize);
+    // Resync the metrics pair's "from" the same way the color pair's "from"
+    // is resynced below — otherwise the vertical centering offset would
+    // snap to the new fontSize's ascender/descender at t=0 while the shape
+    // itself is still animating up from the old size, visibly misaligning
+    // it for the whole transition instead of just for one instantaneous
+    // frame.
+    final (double ascender, double descender) = _metricsFor(resolvedFontSize);
+    _fromAscender = interrupting
+        ? _lerpD(_fromAscender, _toAscender, _curved.value)
+        : _toAscender;
+    _fromDescender = interrupting
+        ? _lerpD(_fromDescender, _toDescender, _curved.value)
+        : _toDescender;
+    _toAscender = ascender;
+    _toDescender = descender;
+    // Resync the color pair's "from" to whatever is actually on screen right
+    // now before repointing "to" at the latest widget values — the same
+    // interrupted-transition fix `from` above applies to shape, applied to
+    // `Color.lerp` instead of a shape snapshot. This must run even when only
+    // `interrupting` is true (color itself didn't change): restarting the
+    // controller at `t = 0` below would otherwise snap the color backwards
+    // to its old "from" instead of continuing from its current mid-fade
+    // value. When at rest, `_fromColor` was already equal to `_toColor`, so
+    // this is a no-op.
+    _fromColor = interrupting
+        ? Color.lerp(_fromColor, _toColor, _curved.value)!
+        : _toColor;
+    _fromStrokeColor = interrupting
+        ? Color.lerp(_fromStrokeColor, _toStrokeColor, _curved.value)
+        : _toStrokeColor;
+    _fromStrokeWidth = interrupting
+        ? _lerpD(_fromStrokeWidth, _toStrokeWidth, _curved.value)
+        : _toStrokeWidth;
+    _toColor = widget.color;
+    _toStrokeColor = widget.strokeColor;
+    _toStrokeWidth = widget.strokeWidth;
     // Only (re)start the animation if there's actually a transition to
     // play — a bare option/fontSize change landing while at rest
     // (`from == to == widget.target` above) should just re-bake the
     // resting shape in place, not trigger a pointless no-op animation.
-    if (targetChanged || interrupting) {
+    if (targetChanged || colorChanged || interrupting) {
       _controller
         ..duration = widget.duration
         ..forward(from: 0);
     }
   }
 
+  static double _lerpD(double a, double b, double t) => a + (b - a) * t;
+
   // Ascender/descender are pure font-level metrics (see glyph_path's
   // TextPathResult), unaffected by which string is requested — an empty
   // string is enough to read them, and stays valid whether `target` is
   // currently text or a shape.
-  void _updateMetrics(double fontSize) {
+  (double, double) _metricsFor(double fontSize) {
     final TextPathResult result = widget.font.generateGlyphPaths(
       '',
       fontSize: fontSize,
     );
-    _ascender = result.ascender;
-    _descender = result.descender;
+    return (result.ascender, result.descender);
   }
 
   @override
@@ -277,15 +391,22 @@ class _MorphingTextState extends State<MorphingText>
       child: AnimatedBuilder(
         animation: _curved,
         builder: (BuildContext context, Widget? child) {
+          final double t = _curved.value;
           return CustomPaint(
             size: Size.infinite,
             painter: _MorphingTextPainter(
               morph: _morph,
-              t: _curved.value,
-              color: widget.color,
+              t: t,
+              fromColor: _fromColor,
+              toColor: _toColor,
+              fromStrokeColor: _fromStrokeColor,
+              toStrokeColor: _toStrokeColor,
+              fromStrokeWidth: _fromStrokeWidth,
+              toStrokeWidth: _toStrokeWidth,
               paintBuilder: widget.paintBuilder,
-              ascender: _ascender,
-              descender: _descender,
+              strokePaintBuilder: widget.strokePaintBuilder,
+              ascender: _lerpD(_fromAscender, _toAscender, t),
+              descender: _lerpD(_fromDescender, _toDescender, t),
             ),
           );
         },
@@ -298,54 +419,102 @@ class _MorphingTextPainter extends CustomPainter {
   const _MorphingTextPainter({
     required this.morph,
     required this.t,
-    required this.color,
+    required this.fromColor,
+    required this.toColor,
+    required this.fromStrokeColor,
+    required this.toStrokeColor,
+    required this.fromStrokeWidth,
+    required this.toStrokeWidth,
     required this.paintBuilder,
+    required this.strokePaintBuilder,
     required this.ascender,
     required this.descender,
   });
 
   final TextMorph morph;
   final double t;
-  final Color color;
-  final Paint Function(Rect bounds)? paintBuilder;
+  final Color fromColor;
+  final Color toColor;
+  final Color? fromStrokeColor;
+  final Color? toStrokeColor;
+  final double fromStrokeWidth;
+  final double toStrokeWidth;
+  final Paint Function(Rect bounds, double t)? paintBuilder;
+  final Paint Function(Rect bounds, double t)? strokePaintBuilder;
   final double ascender;
   final double descender;
 
-  Paint _fillPaint(Path path) {
-    final Paint Function(Rect bounds)? builder = paintBuilder;
-    return builder != null
-        ? builder(path.getBounds())
+  Color get _color => Color.lerp(fromColor, toColor, t)!;
+  // `Color.lerp` treats a `null` side as a fully transparent version of the
+  // other, so a stroke fading in/out (rather than one endpoint being a real
+  // color) still lerps smoothly instead of the stroke snapping in/out.
+  Color? get _strokeColor => Color.lerp(fromStrokeColor, toStrokeColor, t);
+  double get _strokeWidth =>
+      fromStrokeWidth + (toStrokeWidth - fromStrokeWidth) * t;
+
+  /// The paints to draw [path] with, fill first then stroke (if any) on top
+  /// of it — `null` builder entries fall back to the flat [_color]/
+  /// [_strokeColor], the same way a single flat fill used to.
+  List<Paint> _paintsFor(Path path) {
+    final Rect bounds = path.getBounds();
+    final Paint fill = paintBuilder != null
+        ? paintBuilder!(bounds, t)
         : (Paint()
-            ..color = color
+            ..color = _color
             ..style = PaintingStyle.fill);
+    final Color? strokeColor = _strokeColor;
+    final Paint? stroke = strokePaintBuilder != null
+        ? strokePaintBuilder!(bounds, t)
+        : (strokeColor == null
+              ? null
+              : (Paint()
+                  ..color = strokeColor
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = _strokeWidth));
+    return stroke == null ? <Paint>[fill] : <Paint>[fill, stroke];
   }
 
-  /// Draws [path] filled at [alpha]. With no [paintBuilder], scales
-  /// [color]'s own alpha channel directly — the cheap, existing path. With
-  /// a [paintBuilder], its [Paint] (e.g. a gradient [Shader]) has no
-  /// single alpha channel to scale, so partial opacity is instead applied
-  /// by compositing the whole fill through a translucent layer.
+  /// Draws [path] with [_paintsFor] faded to [alpha]. With no custom
+  /// builder, scales each flat paint's own alpha channel directly — the
+  /// cheap, existing path. With a [paintBuilder]/[strokePaintBuilder], its
+  /// [Paint] (e.g. a gradient [Shader]) has no single alpha channel to
+  /// scale, so partial opacity is instead applied by compositing the whole
+  /// draw through a translucent layer.
   void _drawFaded(Canvas canvas, Path path, double alpha) {
     if (alpha <= 0) return;
-    if (paintBuilder == null) {
+    if (paintBuilder == null && strokePaintBuilder == null) {
       canvas.drawPath(
         path,
         Paint()
-          ..color = color.withValues(alpha: color.a * alpha)
+          ..color = _color.withValues(alpha: _color.a * alpha)
           ..style = PaintingStyle.fill,
       );
+      final Color? strokeColor = _strokeColor;
+      if (strokeColor != null) {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = strokeColor.withValues(alpha: strokeColor.a * alpha)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = _strokeWidth,
+        );
+      }
       return;
     }
-    final Paint paint = _fillPaint(path);
+    final List<Paint> paints = _paintsFor(path);
     if (alpha >= 1) {
-      canvas.drawPath(path, paint);
+      for (final Paint paint in paints) {
+        canvas.drawPath(path, paint);
+      }
       return;
     }
     canvas.saveLayer(
       path.getBounds(),
       Paint()..color = Color.fromRGBO(0, 0, 0, alpha),
     );
-    canvas.drawPath(path, paint);
+    for (final Paint paint in paints) {
+      canvas.drawPath(path, paint);
+    }
     canvas.restore();
   }
 
@@ -358,7 +527,9 @@ class _MorphingTextPainter extends CustomPainter {
     canvas.save();
     canvas.translate(size.width / 2, baselineY + ascender);
     canvas.scale(1, -1);
-    canvas.drawPath(frame.shapePath, _fillPaint(frame.shapePath));
+    for (final Paint paint in _paintsFor(frame.shapePath)) {
+      canvas.drawPath(frame.shapePath, paint);
+    }
     for (final CrossFadeGlyph glyph in frame.crossFades) {
       _drawFaded(canvas, glyph.fromPath, 1 - glyph.alpha);
       _drawFaded(canvas, glyph.toPath, glyph.alpha);
@@ -370,8 +541,14 @@ class _MorphingTextPainter extends CustomPainter {
   bool shouldRepaint(covariant _MorphingTextPainter oldDelegate) =>
       oldDelegate.morph != morph ||
       oldDelegate.t != t ||
-      oldDelegate.color != color ||
-      oldDelegate.paintBuilder != paintBuilder;
+      oldDelegate.fromColor != fromColor ||
+      oldDelegate.toColor != toColor ||
+      oldDelegate.fromStrokeColor != fromStrokeColor ||
+      oldDelegate.toStrokeColor != toStrokeColor ||
+      oldDelegate.fromStrokeWidth != fromStrokeWidth ||
+      oldDelegate.toStrokeWidth != toStrokeWidth ||
+      oldDelegate.paintBuilder != paintBuilder ||
+      oldDelegate.strokePaintBuilder != strokePaintBuilder;
 }
 
 /// A [MorphSource] wrapping a [TextMorph]'s exact current shape at [_t] —

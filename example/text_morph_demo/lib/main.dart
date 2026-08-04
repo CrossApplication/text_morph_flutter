@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
+import 'brand_logo_demo.dart';
+
 void main() {
   runApp(const TextMorphDemoApp());
 }
@@ -32,8 +34,11 @@ class _Preset {
   final String? text;
 }
 
-_Preset _textPreset(String text) =>
-    _Preset(text, (Font font) => TextSource(font: font, text: text), text: text);
+_Preset _textPreset(String text) => _Preset(
+  text,
+  (Font font) => TextSource(font: font, text: text),
+  text: text,
+);
 
 // A few pairs chosen to exercise specific behaviors: "Application"/"Company"
 // and "cats"/"carts" show off GlyphAlignment.diff (shared letters stay put
@@ -129,7 +134,11 @@ Contour _polygonContour(List<Offset> vertices) {
   ];
   final ({WindingDirection winding, double signedArea}) w =
       computeWindingResult(commands);
-  return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
 }
 
 class DemoPage extends StatefulWidget {
@@ -161,6 +170,19 @@ class _DemoPageState extends State<DemoPage> {
   double _lengthMismatchFallback = 0;
   double _idlePulseAmount = 0.0;
   double _selfWobbleDetour = 0.0;
+  Color _fillColor = Colors.deepPurple;
+  bool _strokeEnabled = false;
+  Color _strokeColor = Colors.orange;
+  double _strokeWidth = 2.0;
+  Color _beforeColor = Colors.black;
+  Color _afterColor = Colors.blue;
+  final _beforeTextController = TextEditingController(text: 'Hello');
+  final _afterTextController = TextEditingController(text: 'World');
+  bool _colorMorphPlaying = false;
+  // Forces MorphingText's duration to zero for one update — see
+  // _playBeforeAfterDemo: switching to "before" should snap instantly, only
+  // the "before" -> "after" step should actually morph.
+  bool _snappingToBefore = false;
   // Rolled forward on every text change so the wobble detour doesn't
   // replay the identical lobe count/phase each time the same transition
   // is triggered again — see MorphOptions.selfWobbleSeed.
@@ -218,11 +240,63 @@ class _DemoPageState extends State<DemoPage> {
     });
   }
 
+  /// Snaps *instantly* (via a one-off `duration: Duration.zero`, see
+  /// `_snappingToBefore`) to the "before" text/color — so the demo always
+  /// starts from a known state, however it was last left, without that snap
+  /// itself playing as a morph — then, once settled, changes *both* text and
+  /// color to their "after" values in the same `setState` so the real morph
+  /// plays with the shape and color animating on the same timeline. That
+  /// simultaneous change is the whole point of this demo: color alone
+  /// animating doesn't show that it's tied to the shape morph the way a
+  /// combined text+color change does.
+  Future<void> _playBeforeAfterDemo() async {
+    final String beforeText = _beforeTextController.text;
+    final String afterText = _afterTextController.text;
+    if (beforeText.isEmpty || afterText.isEmpty) return;
+
+    setState(() {
+      _colorMorphPlaying = true;
+      _snappingToBefore = true;
+      _customText = beforeText;
+      _selectedPresetIndex = null;
+      _fillColor = _beforeColor;
+      _wobbleSeed = _wobbleRandom.nextInt(4294967296);
+    });
+    _controller.text = beforeText;
+    // Hold on the snapped-to "before" state for a beat — long enough to
+    // actually register as "before" rather than flashing past it — before
+    // switching back to the real speed and starting the visible morph.
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (!mounted) return;
+
+    setState(() {
+      _snappingToBefore = false;
+      _customText = afterText;
+      _fillColor = _afterColor;
+      _wobbleSeed = _wobbleRandom.nextInt(4294967296);
+    });
+    _controller.text = afterText;
+    await Future.delayed(_duration);
+    if (!mounted) return;
+    setState(() => _colorMorphPlaying = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final font = _font;
     return Scaffold(
-      appBar: AppBar(title: const Text('text_morph_flutter Demo')),
+      appBar: AppBar(
+        title: const Text('text_morph_flutter Demo'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.pets),
+            tooltip: 'Brand logo demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const BrandLogoDemoPage()),
+            ),
+          ),
+        ],
+      ),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -282,6 +356,130 @@ class _DemoPageState extends State<DemoPage> {
                       display: '${_duration.inMilliseconds} ms',
                       onChanged: (v) => setState(
                         () => _duration = Duration(milliseconds: v.round()),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    // ── Color ────────────────────────────────────────────────
+                    Theme(
+                      data: Theme.of(
+                        context,
+                      ).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        title: const Text('Color'),
+                        initiallyExpanded: true,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _ColorSwatchRow(
+                                  label: 'Fill',
+                                  selected: _fillColor,
+                                  onSelected: (c) =>
+                                      setState(() => _fillColor = c),
+                                ),
+                                const SizedBox(height: 4),
+                                SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('Stroke'),
+                                  value: _strokeEnabled,
+                                  onChanged: (v) =>
+                                      setState(() => _strokeEnabled = v),
+                                ),
+                                _ColorSwatchRow(
+                                  label: 'Stroke',
+                                  selected: _strokeColor,
+                                  onSelected: _strokeEnabled
+                                      ? (c) => setState(() => _strokeColor = c)
+                                      : null,
+                                ),
+                                _LabeledSlider(
+                                  label: 'Stroke\nwidth',
+                                  value: _strokeWidth,
+                                  min: 0.5,
+                                  max: 8,
+                                  divisions: 15,
+                                  display: _strokeWidth.toStringAsFixed(1),
+                                  onChanged: _strokeEnabled
+                                      ? (v) => setState(() => _strokeWidth = v)
+                                      : null,
+                                ),
+                                const Divider(height: 24),
+                                Text(
+                                  'Before → After demo (text + color '
+                                  'together)',
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _beforeTextController,
+                                        enabled: !_colorMorphPlaying,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Before text',
+                                          isDense: true,
+                                          border: OutlineInputBorder(),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _afterTextController,
+                                        enabled: !_colorMorphPlaying,
+                                        decoration: const InputDecoration(
+                                          labelText: 'After text',
+                                          isDense: true,
+                                          border: OutlineInputBorder(),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                _ColorSwatchRow(
+                                  label: 'Before',
+                                  selected: _beforeColor,
+                                  onSelected: _colorMorphPlaying
+                                      ? null
+                                      : (c) => setState(() => _beforeColor = c),
+                                ),
+                                _ColorSwatchRow(
+                                  label: 'After',
+                                  selected: _afterColor,
+                                  onSelected: _colorMorphPlaying
+                                      ? null
+                                      : (c) => setState(() => _afterColor = c),
+                                ),
+                                const SizedBox(height: 4),
+                                FilledButton.icon(
+                                  onPressed: _colorMorphPlaying
+                                      ? null
+                                      : _playBeforeAfterDemo,
+                                  icon: _colorMorphPlaying
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.play_arrow),
+                                  label: Text(
+                                    _colorMorphPlaying
+                                        ? 'Playing…'
+                                        : 'Play Before → After',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -482,8 +680,16 @@ class _DemoPageState extends State<DemoPage> {
                             ? _presets[_selectedPresetIndex!].build(font)
                             : TextSource(font: font, text: _customText!),
                         fontSize: _fontSize,
-                        duration: _duration,
-                        color: Theme.of(context).colorScheme.primary,
+                        // A literal zero `Duration` risks a 0/0 division
+                        // inside AnimationController's own interpolation —
+                        // 1ms is visually instant without courting that edge
+                        // case.
+                        duration: _snappingToBefore
+                            ? const Duration(milliseconds: 1)
+                            : _duration,
+                        color: _fillColor,
+                        strokeColor: _strokeEnabled ? _strokeColor : null,
+                        strokeWidth: _strokeWidth,
                         style: _style,
                         stagger: _stagger,
                         options: _options,
@@ -499,7 +705,70 @@ class _DemoPageState extends State<DemoPage> {
   @override
   void dispose() {
     _controller.dispose();
+    _beforeTextController.dispose();
+    _afterTextController.dispose();
     super.dispose();
+  }
+}
+
+const List<Color> _swatchPalette = [
+  Colors.black,
+  Colors.deepPurple,
+  Colors.red,
+  Colors.orange,
+  Colors.teal,
+  Colors.blue,
+];
+
+/// A labeled row of tappable color swatches — tapping one calls [onSelected]
+/// with that color, letting [MorphingText.color]/[strokeColor] morph
+/// smoothly to it. `null` [onSelected] greys the row out and disables
+/// tapping (used while the stroke toggle is off).
+class _ColorSwatchRow extends StatelessWidget {
+  const _ColorSwatchRow({
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final String label;
+  final Color selected;
+  final ValueChanged<Color>? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onSelected != null;
+    return Row(
+      children: [
+        SizedBox(width: 90, child: Text(label)),
+        Expanded(
+          child: Wrap(
+            spacing: 8,
+            children: [
+              for (final Color color in _swatchPalette)
+                GestureDetector(
+                  onTap: enabled ? () => onSelected!(color) : null,
+                  child: AnimatedOpacity(
+                    opacity: enabled ? 1.0 : 0.35,
+                    duration: const Duration(milliseconds: 150),
+                    child: CircleAvatar(
+                      radius: 14,
+                      backgroundColor: color,
+                      child: enabled && selected == color
+                          ? const Icon(
+                              Icons.check,
+                              size: 16,
+                              color: Colors.white,
+                            )
+                          : null,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }
 

@@ -9,6 +9,19 @@ import 'package:text_morph_flutter/text_morph_flutter.dart';
 
 const double _fontSize = 64;
 
+typedef _Frame = ({
+  TextMorph morph,
+  double t,
+  Color fromColor,
+  Color toColor,
+  Color? fromStrokeColor,
+  Color? toStrokeColor,
+  double fromStrokeWidth,
+  double toStrokeWidth,
+  double ascender,
+  double descender,
+});
+
 void main() {
   late Font font;
 
@@ -28,7 +41,7 @@ void main() {
   // synchronously — deliberately avoiding
   // `RenderRepaintBoundary.toImage()` (rasterization via the engine), which
   // does not reliably complete inside a widget test in this environment.
-  ({TextMorph morph, double t}) currentFrame(WidgetTester tester) {
+  _Frame currentFrame(WidgetTester tester) {
     final CustomPaint customPaint = tester.widget(
       find.descendant(
         of: find.byType(MorphingText),
@@ -36,12 +49,32 @@ void main() {
       ),
     );
     final dynamic painter = customPaint.painter;
-    // ignore: avoid_dynamic_calls
-    return (morph: painter.morph as TextMorph, t: painter.t as double);
+    return (
+      // ignore: avoid_dynamic_calls
+      morph: painter.morph as TextMorph,
+      // ignore: avoid_dynamic_calls
+      t: painter.t as double,
+      // ignore: avoid_dynamic_calls
+      fromColor: painter.fromColor as Color,
+      // ignore: avoid_dynamic_calls
+      toColor: painter.toColor as Color,
+      // ignore: avoid_dynamic_calls
+      fromStrokeColor: painter.fromStrokeColor as Color?,
+      // ignore: avoid_dynamic_calls
+      toStrokeColor: painter.toStrokeColor as Color?,
+      // ignore: avoid_dynamic_calls
+      fromStrokeWidth: painter.fromStrokeWidth as double,
+      // ignore: avoid_dynamic_calls
+      toStrokeWidth: painter.toStrokeWidth as double,
+      // ignore: avoid_dynamic_calls
+      ascender: painter.ascender as double,
+      // ignore: avoid_dynamic_calls
+      descender: painter.descender as double,
+    );
   }
 
   ui.Rect currentBounds(WidgetTester tester) {
-    final ({TextMorph morph, double t}) frame = currentFrame(tester);
+    final _Frame frame = currentFrame(tester);
     return frame.morph.pathAt(frame.t).getBounds();
   }
 
@@ -65,7 +98,11 @@ void main() {
     Duration duration = const Duration(milliseconds: 400),
     Curve curve = Curves.linear,
     MorphOptions options = const MorphOptions(),
-    Paint Function(ui.Rect bounds)? paintBuilder,
+    Color color = const Color(0xFF000000),
+    Color? strokeColor,
+    double strokeWidth = 1.0,
+    Paint Function(ui.Rect bounds, double t)? paintBuilder,
+    Paint Function(ui.Rect bounds, double t)? strokePaintBuilder,
     bool announceChanges = false,
     TextScaler? textScaler,
   }) {
@@ -76,7 +113,11 @@ void main() {
       duration: duration,
       curve: curve,
       options: options,
+      color: color,
+      strokeColor: strokeColor,
+      strokeWidth: strokeWidth,
       paintBuilder: paintBuilder,
+      strokePaintBuilder: strokePaintBuilder,
       announceChanges: announceChanges,
     );
     if (textScaler != null) {
@@ -109,6 +150,126 @@ void main() {
           reason: 'the target never changed, so nothing should be animating',
         );
         expect(largeBounds.width, greaterThan(smallBounds.width * 2));
+      },
+    );
+
+    testWidgets(
+      'a target change paired with a fontSize change animates the size '
+      'alongside the shape instead of snapping "from" to the new size the '
+      'instant the transition starts',
+      (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 1000);
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'H'),
+            fontSize: 50,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'O'),
+            fontSize: 150,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          currentFrame(tester).t,
+          0.0,
+          reason: 'a real target change starts a fresh transition at t=0',
+        );
+        final ui.Rect boundsAtStart = currentBounds(tester);
+
+        final ui.Rect boundsIfFromWereResolvedAtNewSize = TextMorph(
+          font: font,
+          from: 'H',
+          to: 'H',
+          fontSize: 150,
+        ).pathAt(0).getBounds();
+        expect(
+          boundsAtStart == boundsIfFromWereResolvedAtNewSize,
+          isFalse,
+          reason:
+              '"from" must resolve at the old fontSize, not the new one, '
+              'so the size animates in over the transition instead of '
+              'jumping the instant it starts',
+        );
+
+        final ui.Rect boundsAtOldSize = TextMorph(
+          font: font,
+          from: 'H',
+          to: 'H',
+          fontSize: 50,
+        ).pathAt(0).getBounds();
+        expectBoundsClose(
+          boundsAtStart,
+          boundsAtOldSize,
+          reason: 'the transition must start from the old, on-screen size',
+        );
+
+        await tester.pump(duration);
+        final ui.Rect boundsAtEnd = currentBounds(tester);
+        expect(
+          boundsAtEnd.width,
+          greaterThan(boundsAtStart.width * 2),
+          reason: 'the size must have grown to the new fontSize by t=1',
+        );
+      },
+    );
+
+    testWidgets(
+      'a target change paired with a fontSize change animates the '
+      'vertical-centering ascender/descender in step with the shape, '
+      'instead of snapping them to the new fontSize the instant the '
+      'transition starts and misaligning the still-small "from" shape',
+      (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 1000);
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'H'),
+            fontSize: 50,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+        final double ascenderAtOldSize = currentFrame(tester).ascender;
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'O'),
+            fontSize: 150,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          currentFrame(tester).t,
+          0.0,
+          reason: 'a real target change starts a fresh transition at t=0',
+        );
+        expect(
+          currentFrame(tester).ascender,
+          ascenderAtOldSize,
+          reason:
+              'at t=0 the displayed ascender must still match the old '
+              "fontSize the on-screen shape is actually at, not the new "
+              "fontSize's — otherwise the vertical centering offset jumps "
+              'immediately while the shape itself is still animating up '
+              'from the old size',
+        );
+
+        await tester.pump(duration);
+        final double ascenderAtNewSize = currentFrame(tester).ascender;
+        expect(
+          ascenderAtNewSize,
+          greaterThan(ascenderAtOldSize * 2),
+          reason: 'by t=1 the ascender must have caught up to the new fontSize',
+        );
       },
     );
 
@@ -363,7 +524,7 @@ void main() {
         await tester.pumpWidget(
           buildApp(
             target: TextSource(font: font, text: 'H'),
-            paintBuilder: (ui.Rect bounds) {
+            paintBuilder: (ui.Rect bounds, double t) {
               callCount++;
               capturedBounds = bounds;
               return Paint()..color = const Color(0xFF00FF00);
@@ -430,6 +591,157 @@ void main() {
         );
 
         handle.dispose();
+      },
+    );
+
+    testWidgets(
+      'a color-only change (no target change) animates from the previous '
+      'color to the new one over duration, instead of snapping instantly',
+      (WidgetTester tester) async {
+        final TextSource target = TextSource(font: font, text: 'A');
+        const Color from = Color(0xFF112233);
+        const Color to = Color(0xFFEEDDCC);
+
+        await tester.pumpWidget(buildApp(target: target, color: from));
+        await tester.pump();
+        expect(currentFrame(tester).t, 1.0);
+
+        await tester.pumpWidget(buildApp(target: target, color: to));
+        await tester.pump();
+        expect(
+          currentFrame(tester).t,
+          0.0,
+          reason: 'a color change alone should still start a fresh morph',
+        );
+        expect(currentFrame(tester).fromColor, from);
+        expect(currentFrame(tester).toColor, to);
+
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(currentFrame(tester).t, closeTo(0.5, 0.01));
+
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(currentFrame(tester).t, 1.0);
+      },
+    );
+
+    testWidgets('interrupting a color transition continues from its current '
+        'interpolated color rather than snapping back to the original "from"', (
+      WidgetTester tester,
+    ) async {
+      final TextSource target = TextSource(font: font, text: 'A');
+      const Color first = Color(0xFF000000);
+      const Color second = Color(0xFFFFFFFF);
+      const Color third = Color(0xFF00FF00);
+
+      await tester.pumpWidget(buildApp(target: target, color: first));
+      await tester.pump();
+
+      await tester.pumpWidget(buildApp(target: target, color: second));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final Color midColor = Color.lerp(first, second, 0.5)!;
+      expect(
+        Color.lerp(
+          currentFrame(tester).fromColor,
+          currentFrame(tester).toColor,
+          currentFrame(tester).t,
+        ),
+        midColor,
+      );
+
+      await tester.pumpWidget(buildApp(target: target, color: third));
+      await tester.pump();
+      final _Frame frame = currentFrame(tester);
+      expect(
+        frame.t,
+        0.0,
+        reason: 'a new color change should restart the timeline',
+      );
+      expect(frame.toColor, third);
+      expect(
+        frame.fromColor.r,
+        closeTo(midColor.r, 0.01),
+        reason:
+            'should continue from the color actually on screen, not '
+            'snap back to $first',
+      );
+      expect(frame.fromColor.g, closeTo(midColor.g, 0.01));
+      expect(frame.fromColor.b, closeTo(midColor.b, 0.01));
+    });
+
+    testWidgets(
+      'strokeColor/strokeWidth default to no stroke and morph the same way '
+      'color does when set',
+      (WidgetTester tester) async {
+        final TextSource target = TextSource(font: font, text: 'A');
+
+        await tester.pumpWidget(buildApp(target: target));
+        await tester.pump();
+        expect(
+          currentFrame(tester).toStrokeColor,
+          isNull,
+          reason: 'no stroke is drawn unless strokeColor is set',
+        );
+
+        const Color stroke = Color(0xFFFF0000);
+        await tester.pumpWidget(
+          buildApp(target: target, strokeColor: stroke, strokeWidth: 3.0),
+        );
+        await tester.pump();
+        expect(
+          currentFrame(tester).t,
+          0.0,
+          reason: 'a strokeColor change alone should also start a morph',
+        );
+        expect(
+          currentFrame(tester).fromStrokeColor,
+          isNull,
+          reason: 'the stroke should fade in from fully transparent, not pop',
+        );
+        expect(currentFrame(tester).toStrokeColor, stroke);
+        expect(currentFrame(tester).toStrokeWidth, 3.0);
+
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(currentFrame(tester).t, 1.0);
+      },
+    );
+
+    testWidgets(
+      'strokePaintBuilder is handed the bounds and morph progress, and is '
+      'drawn on top of the fill',
+      (WidgetTester tester) async {
+        int callCount = 0;
+        double? capturedT;
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'H'),
+            strokePaintBuilder: (ui.Rect bounds, double t) {
+              callCount++;
+              capturedT = t;
+              return Paint()
+                ..color = const Color(0xFF0000FF)
+                ..style = PaintingStyle.stroke;
+            },
+          ),
+        );
+        await tester.pump();
+
+        final dynamic painter = tester
+            .widget<CustomPaint>(
+              find.descendant(
+                of: find.byType(MorphingText),
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .painter;
+        final ui.PictureRecorder recorder = ui.PictureRecorder();
+        final Canvas canvas = Canvas(recorder);
+        // ignore: avoid_dynamic_calls
+        painter.paint(canvas, const Size(400, 400));
+        recorder.endRecording();
+
+        expect(callCount, greaterThan(0));
+        expect(capturedT, isNotNull);
       },
     );
   });
