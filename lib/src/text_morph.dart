@@ -86,7 +86,19 @@ class CrossFadeGlyph {
 /// collapses to a single slot (no per-frame union at all), at the cost of
 /// [PathMorph]'s own O(n²) construction-time and hole-subtraction costs
 /// scaling with the *combined* contour count of the whole string instead.
-/// Neither path caches anything between frames.
+///
+/// A slot whose [_Slot.windowed] progress has settled to exactly `0` or `1`
+/// — i.e. it's currently outside its `stagger` window — renders the exact
+/// same positioned outline every subsequent frame until `t` re-enters that
+/// window, so both methods cache it: per-slot (see `_Slot.localPathAt`) and,
+/// for the combined union of every *currently* settled slot, at this class's
+/// own level (see `_localShapeUnionAt`) — recomputing only the union against
+/// whichever slots are still actively transitioning this frame. This makes
+/// the caching pay off most under a non-zero `stagger`, where most slots
+/// spend most of the animation already settled at one end or the other; with
+/// `stagger == 0` every slot transitions in lockstep and none of them settle
+/// until `t` itself hits `0` or `1`, so a mid-transition frame still unions
+/// every slot fresh, same as before this caching existed.
 class TextMorph {
   TextMorph._({
     required List<_Slot> slots,
@@ -293,20 +305,17 @@ class TextMorph {
     // between two fixed icons) hits this cache for free.
     final PathMorph morph = cache == null
         ? buildMorph()
-        : cache.getOrBuild(
-            (
-              from,
-              to,
-              fromFontSize,
-              toFontSize,
-              options.holeAreaRatioThreshold,
-              options.contourTimingOffset,
-              options.useAreaCorrectedPop,
-              options.selfWobbleDetour,
-              options.selfWobbleSeed,
-            ),
-            buildMorph,
-          );
+        : cache.getOrBuild((
+            from,
+            to,
+            fromFontSize,
+            toFontSize,
+            options.holeAreaRatioThreshold,
+            options.contourTimingOffset,
+            options.useAreaCorrectedPop,
+            options.selfWobbleDetour,
+            options.selfWobbleSeed,
+          ), buildMorph);
     final bool crossFade =
         style == MorphStyle.auto &&
         _exceedsDissimilarityThreshold(morph, options);
@@ -383,6 +392,13 @@ class TextMorph {
   final double _toWidth;
   final double _idlePulseAmount;
 
+  // Caches [_localShapeUnionAt]'s "currently settled" union across frames —
+  // see there. `_settledMaskCache` records which slots were settled when
+  // `_settledUnionCache` was built, so a later frame can tell whether it's
+  // still valid without recomputing it.
+  ui.Path? _settledUnionCache;
+  List<int>? _settledMaskCache;
+
   /// The interpolated line width at `t` — `lerp(fromWidth, toWidth, t)`,
   /// where `fromWidth`/`toWidth` are how wide `from`/`to` render at their own
   /// font size. [pathAt]/[frameAt] always center their result around `x =
@@ -401,30 +417,103 @@ class TextMorph {
   /// cross-fade-aware result.
   ui.Path pathAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    ui.Path? path;
+    ui.Path? local = _localShapeUnionAt(t);
     for (final _Slot slot in _slots) {
-      final double effectiveT = slot.windowed(t);
-      final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
-      final ui.Path glyphPath = switch (slot.mode) {
-        _RenderMode.shape => slot.morph!.pathAt(effectiveT),
-        _RenderMode.crossFade =>
-          effectiveT < 0.5 ? slot.fromStaticPath! : slot.toStaticPath!,
-      };
-      final ui.Path positioned = _positionedGlyphPath(
-        glyphPath,
-        x,
-        _pulseScale(effectiveT),
-      );
-      // The first slot needs no boolean union — unioning with an empty
-      // path is a no-op that would still pay for a full Skia path-boolean
-      // pass every frame (see the class doc's performance note). Every
-      // slot after the first still needs a real union: two glyphs' own
-      // solids-minus-holes-composited paths can't just be concatenated via
-      // `addPath` without losing their fill resolution (see
-      // `_positionedGlyphPath`'s doc).
-      path = path == null ? positioned : _unionInto(path, positioned);
+      if (slot.mode != _RenderMode.crossFade) continue;
+      final ui.Path glyphLocal = slot.localPathAt(slot.windowed(t), 1.0);
+      local = local == null ? glyphLocal : _unionInto(local, glyphLocal);
     }
-    return path ?? ui.Path();
+    if (local == null) return ui.Path();
+    return centerOffset == 0.0
+        ? local
+        : local.shift(ui.Offset(centerOffset, 0));
+  }
+
+  /// Unions every shape-mode slot's positioned outline at `t`, measured from
+  /// the string's own local origin — i.e. *before* the whole-string
+  /// `centerOffset` shift [pathAt]/[frameAt] apply once to the combined
+  /// result afterward. Translating a union commutes with translating its
+  /// parts, so deferring `centerOffset` to a single final `Path.shift` is
+  /// exactly equivalent to positioning each slot with `centerOffset` baked
+  /// in individually (the pre-3.2 behavior) — it's just cheaper to cache,
+  /// since `centerOffset` itself changes every frame (it depends on the
+  /// string's *overall* `t`) even while a given slot's own position doesn't.
+  ///
+  /// Caches two things across the many animation frames of one transition:
+  /// - Per-slot (see `_Slot.localPathAt`): once a slot's own `windowed(t)`
+  ///   settles to exactly `0` or `1`, its positioned local outline is fixed
+  ///   for the rest of the transition and is built only once.
+  /// - The union of every *currently* settled slot ("the settled union",
+  ///   cached in `_settledUnionCache`/`_settledMaskCache`): rebuilt only when
+  ///   the specific set of settled slots changes, not every frame. A frame
+  ///   with `k` active (not-yet-settled) slots out of `n` total then only
+  ///   pays for `k` fresh unions plus one union against the cached settled
+  ///   result, instead of `n` unions from scratch.
+  ui.Path? _localShapeUnionAt(double t) {
+    final List<_Slot> shapeSlots = <_Slot>[
+      for (final _Slot slot in _slots)
+        if (slot.mode == _RenderMode.shape) slot,
+    ];
+    if (shapeSlots.isEmpty) return null;
+
+    final List<double> effectiveTs = <double>[
+      for (final _Slot slot in shapeSlots) slot.windowed(t),
+    ];
+    // Encodes each slot's settled *side*, not just whether it's settled:
+    // `0` active, `1` settled at the "from" end, `2` settled at the "to"
+    // end. A mask of only booleans can't distinguish "every slot settled at
+    // 0" (t=0) from "every slot settled at 1" (t=1) — both would otherwise
+    // register as "all settled" and wrongly share one cached union between
+    // two completely different shapes.
+    final List<int> state = <int>[
+      for (final double effectiveT in effectiveTs)
+        effectiveT <= 0.0 ? 1 : (effectiveT >= 1.0 ? 2 : 0),
+    ];
+
+    ui.Path? settledUnion;
+    if (state.contains(1) || state.contains(2)) {
+      final List<int>? cachedState = _settledMaskCache;
+      if (cachedState != null && _intListEquals(cachedState, state)) {
+        settledUnion = _settledUnionCache;
+      } else {
+        for (int i = 0; i < shapeSlots.length; i++) {
+          if (state[i] == 0) continue;
+          final ui.Path local = shapeSlots[i].localPathAt(effectiveTs[i], 1.0);
+          settledUnion = settledUnion == null
+              ? local
+              : _unionInto(settledUnion, local);
+        }
+        _settledUnionCache = settledUnion;
+        _settledMaskCache = state;
+      }
+    }
+
+    // The first slot contributed to the combined result (whether from the
+    // settled union above or the first active slot below) needs no boolean
+    // union — unioning with an empty path is a no-op that would still pay
+    // for a full Skia path-boolean pass every frame (see the class doc's
+    // performance note). Every slot after that still needs a real union:
+    // two glyphs' own solids-minus-holes-composited paths can't just be
+    // concatenated via `addPath` without losing their fill resolution (see
+    // `_positionedGlyphPath`'s doc).
+    ui.Path? combined = settledUnion;
+    for (int i = 0; i < shapeSlots.length; i++) {
+      if (state[i] != 0) continue;
+      final ui.Path local = shapeSlots[i].localPathAt(
+        effectiveTs[i],
+        _pulseScale(effectiveTs[i]),
+      );
+      combined = combined == null ? local : _unionInto(combined, local);
+    }
+    return combined;
+  }
+
+  static bool _intListEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   // Merges [positioned] into [path] via a true boolean union rather than
@@ -439,40 +528,28 @@ class TextMorph {
   /// from cross-fade glyphs so both can be rendered correctly.
   MorphFrame frameAt(double t) {
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
-    // Nullable so the first shape-mode slot (which may not be the first
-    // slot overall — a leading cross-fade slot never touches this path at
-    // all) can skip an otherwise-pointless union with an empty path. See
-    // pathAt's matching comment for why this matters.
-    ui.Path? shapePath;
+    final ui.Path? local = _localShapeUnionAt(t);
+    final ui.Path shapePath = local == null
+        ? ui.Path()
+        : (centerOffset == 0.0
+              ? local
+              : local.shift(ui.Offset(centerOffset, 0)));
+
     final List<CrossFadeGlyph> crossFades = <CrossFadeGlyph>[];
     for (final _Slot slot in _slots) {
+      if (slot.mode != _RenderMode.crossFade) continue;
       final double effectiveT = slot.windowed(t);
       final double x = _lerp(slot.fromX, slot.toX, effectiveT) + centerOffset;
       final double scale = _pulseScale(effectiveT);
-      switch (slot.mode) {
-        case _RenderMode.shape:
-          final ui.Path positioned = _positionedGlyphPath(
-            slot.morph!.pathAt(effectiveT),
-            x,
-            scale,
-          );
-          shapePath = shapePath == null
-              ? positioned
-              : _unionInto(shapePath, positioned);
-        case _RenderMode.crossFade:
-          crossFades.add(
-            CrossFadeGlyph(
-              fromPath: _positionedGlyphPath(slot.fromStaticPath!, x, scale),
-              toPath: _positionedGlyphPath(slot.toStaticPath!, x, scale),
-              alpha: effectiveT,
-            ),
-          );
-      }
+      crossFades.add(
+        CrossFadeGlyph(
+          fromPath: _positionedGlyphPath(slot.fromStaticPath!, x, scale),
+          toPath: _positionedGlyphPath(slot.toStaticPath!, x, scale),
+          alpha: effectiveT,
+        ),
+      );
     }
-    return MorphFrame(
-      shapePath: shapePath ?? ui.Path(),
-      crossFades: crossFades,
-    );
+    return MorphFrame(shapePath: shapePath, crossFades: crossFades);
   }
 
   /// Snapshots this morph's exact current shape at `t` as a list of
@@ -846,7 +923,7 @@ class _InsertOp extends _AlignOp {
 enum _RenderMode { shape, crossFade }
 
 class _Slot {
-  const _Slot._({
+  _Slot._({
     required this.mode,
     required this.fromX,
     required this.toX,
@@ -919,5 +996,46 @@ class _Slot {
   double windowed(double t) {
     if (windowEnd <= windowBegin) return t < windowBegin ? 0.0 : 1.0;
     return ((t - windowBegin) / (windowEnd - windowBegin)).clamp(0.0, 1.0);
+  }
+
+  // Lazily-built, mutable caches for [localPathAt] — see there. Always
+  // `null` until this slot first settles at that respective end, and never
+  // invalidated afterward: a `_Slot` is rebuilt fresh for every transition
+  // (see `TextMorph._buildSlot` et al.), so there's no stale-cache risk
+  // within one instance's lifetime.
+  ui.Path? _fromLocalPathCache;
+  ui.Path? _toLocalPathCache;
+
+  /// This slot's outline at [effectiveT], positioned at its own local `x`
+  /// — i.e. before `TextMorph`'s whole-string `centerOffset` shift, which
+  /// callers apply once to the combined result instead (see
+  /// `TextMorph._localShapeUnionAt`) — and scaled by [pulseScale].
+  ///
+  /// Cached whenever this slot is currently settled (`effectiveT` exactly
+  /// `0` or `1`, i.e. outside its stagger window): from that point on this
+  /// slot's own shape, local position, and pulse scale (always exactly `1`
+  /// at a settled endpoint — `idlePulseAmount * sin(pi * t)` is `0` at both
+  /// `t = 0` and `t = 1`) don't change, so [pulseScale] itself is ignored in
+  /// favor of the exact `1.0` a settled endpoint always resolves to,
+  /// letting every settled call — regardless of the caller's own
+  /// floating-point rounding — share the same cached instance.
+  ui.Path localPathAt(double effectiveT, double pulseScale) {
+    if (effectiveT <= 0.0) {
+      return _fromLocalPathCache ??= _buildLocalPath(0.0, 1.0);
+    }
+    if (effectiveT >= 1.0) {
+      return _toLocalPathCache ??= _buildLocalPath(1.0, 1.0);
+    }
+    return _buildLocalPath(effectiveT, pulseScale);
+  }
+
+  ui.Path _buildLocalPath(double effectiveT, double pulseScale) {
+    final ui.Path glyphPath = switch (mode) {
+      _RenderMode.shape => morph!.pathAt(effectiveT),
+      _RenderMode.crossFade =>
+        effectiveT < 0.5 ? fromStaticPath! : toStaticPath!,
+    };
+    final double x = TextMorph._lerp(fromX, toX, effectiveT);
+    return TextMorph._positionedGlyphPath(glyphPath, x, pulseScale);
   }
 }

@@ -92,5 +92,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `TextMorph.pathAt`/`frameAt` skip the boolean union for the first
   shape-rendered slot (unioning with an empty path was a no-op that still
   paid for a full Skia path-boolean pass every frame).
+- `TextMorph.pathAt`/`frameAt` now cache a slot's positioned outline once
+  its `stagger` window settles to exactly `0` or `1`, plus the union of
+  every currently-settled slot together, and only re-run `PathMorph`'s
+  per-frame cubic-lerp/path-boolean work and the Skia union for whichever
+  slots are still actively transitioning. Under `GlyphAlignment.byIndex`/
+  `.diff` (the modes with more than one slot), this turns the per-frame
+  union cost from scaling with the *total* glyph count into scaling with
+  only the glyph count still mid-transition at any given moment — the
+  benefit is largest with a non-zero `stagger`, where most glyphs spend
+  most of the animation already settled at one end or the other; at
+  `stagger == 0` every glyph moves in lockstep and none of them settle
+  until the transition's very end, so this doesn't help there.
 - Documented the per-frame cost of `PathMorph`/`TextMorph`'s path-boolean
   operations and the O(n²) cost of `_classifyHoles`/`findBestRotation`.

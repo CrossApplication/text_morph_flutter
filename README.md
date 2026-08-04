@@ -107,16 +107,22 @@ speed/search icons — the ticker and search-suggestion `MorphCache` demos).
   `MediaQuery.textScaler` the same way `Text` does, and offers an opt-in
   `announceChanges` flag (`Semantics.liveRegion`) for content that changes
   off-focus (e.g. a live search preview).
-- **Performance scales with contour/vertex count; per-frame compositing is
-  never cached.** Every frame re-runs the shape's path-boolean compositing
-  from scratch; this is comfortably fast for the short strings and moderate
-  shape complexity typical UI text/icon morphs involve, but a very long
-  `GlyphAlignment.wholePath` string or a very high-vertex-count
-  `ShapeSource` has no incremental-update path to fall back on. See
-  `PathMorph`/`TextMorph`'s own doc comments for the specific costs. The
-  one-time, per-transition cost of building each glyph pair's `PathMorph`
-  (contour pairing/alignment, not the per-frame compositing) *can* be
-  cached across repeated transitions via `MorphCache` — see above.
+- **Performance scales with contour/vertex count.** Every actively
+  transitioning glyph still re-runs its shape's path-boolean compositing
+  from scratch each frame; this is comfortably fast for the short strings
+  and moderate shape complexity typical UI text/icon morphs involve, but a
+  very long `GlyphAlignment.wholePath` string or a very high-vertex-count
+  `ShapeSource` has no incremental-update path to fall back on. Under
+  `byIndex`/`diff` with a non-zero `stagger`, a glyph that's already
+  settled at one end of its own stagger window (most glyphs, most of the
+  time) reuses its cached outline instead of recompositing — see
+  `TextMorph.pathAt`/`frameAt`'s doc comments for the specific costs and
+  what this caching does and doesn't cover (in particular, it doesn't help
+  `wholePath` or `stagger == 0`, where nothing settles before the
+  transition's very end). The one-time, per-transition cost of building
+  each glyph pair's `PathMorph` (contour pairing/alignment, not the
+  per-frame compositing) *can* be cached across repeated transitions via
+  `MorphCache` — see above.
 - **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
   `glyph_path_flutter` dependency is now a normal pub.dev version constraint,
   so publishing this package to pub.dev is otherwise unblocked.

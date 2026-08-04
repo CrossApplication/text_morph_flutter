@@ -354,6 +354,111 @@ void main() {
       },
     );
 
+    test('repeated out-of-order pathAt/frameAt calls on the same staggered '
+        'TextMorph never reuse a stale cached "settled union" from a '
+        'previous call at the opposite end (regression: a settled slot at '
+        'effectiveT=0 and one at effectiveT=1 both register as "settled", so '
+        'caching only that boolean — without also recording which end each '
+        'slot settled at — would wrongly serve t=0\'s cached shape back at '
+        't=1, or vice versa)', () {
+      final TextMorph staggered = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'World',
+        fontSize: _fontSize,
+        stagger: 0.8,
+      );
+      final ui.Rect fromBounds = boundsFor('Hi');
+      final ui.Rect toBounds = boundsFor('World');
+
+      // Sampled out of order and revisited, unlike a real animation's
+      // monotonically increasing t — deliberately adversarial for any
+      // cache keyed on "is settled" without also tracking *which* side.
+      for (final double t in <double>[1, 0, 0.5, 1, 0.2, 0]) {
+        final ui.Rect bounds = staggered.pathAt(t).getBounds();
+        if (t == 0) {
+          expect(bounds.width, closeTo(fromBounds.width, 0.001));
+          expect(bounds.height, closeTo(fromBounds.height, 0.001));
+        } else if (t == 1) {
+          expect(bounds.width, closeTo(toBounds.width, 0.001));
+          expect(bounds.height, closeTo(toBounds.height, 0.001));
+        }
+      }
+
+      // frameAt shares the same settled-union cache — same guarantee.
+      expect(
+        staggered.frameAt(0).shapePath.getBounds().width,
+        closeTo(fromBounds.width, 0.001),
+      );
+      expect(
+        staggered.frameAt(1).shapePath.getBounds().width,
+        closeTo(toBounds.width, 0.001),
+      );
+      expect(
+        staggered.frameAt(0).shapePath.getBounds().width,
+        closeTo(fromBounds.width, 0.001),
+        reason: 'revisiting t=0 after t=1 must not serve the stale cache',
+      );
+    });
+
+    test('a staggered morph produces the exact same shape at every t whether '
+        'sampled in increasing order (like a real animation) or repeatedly '
+        'out of order — the settled-union cache must be purely an '
+        'optimization, invisible in its output', () {
+      final List<double> ts = <double>[
+        0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9,
+        1,
+      ];
+
+      final TextMorph forward = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cartographer',
+        fontSize: _fontSize,
+        stagger: 0.7,
+      );
+      final List<ui.Rect> forwardBounds = <ui.Rect>[
+        for (final double t in ts) forward.pathAt(t).getBounds(),
+      ];
+
+      final TextMorph outOfOrder = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cartographer',
+        fontSize: _fontSize,
+        stagger: 0.7,
+      );
+      // Same set of t values, deliberately revisited and reversed.
+      final List<double> shuffled = <double>[
+        ...ts.reversed,
+        ...ts,
+        ...ts.reversed,
+      ];
+      for (final double t in shuffled) {
+        outOfOrder.pathAt(t);
+      }
+      final List<ui.Rect> outOfOrderBounds = <ui.Rect>[
+        for (final double t in ts) outOfOrder.pathAt(t).getBounds(),
+      ];
+
+      for (int i = 0; i < ts.length; i++) {
+        expect(
+          outOfOrderBounds[i],
+          forwardBounds[i],
+          reason: 't=${ts[i]} must match regardless of sampling order',
+        );
+      }
+    });
+
     test('idlePulseAmount makes an otherwise-static matched glyph bulge at '
         "the midpoint and settle exactly at both ends ('cat' -> 'cart')", () {
       // "c", "a", "t" are identical characters on both sides, so
