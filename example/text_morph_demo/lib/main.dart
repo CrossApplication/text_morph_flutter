@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
-import 'brand_logo_demo.dart';
 import 'search_suggestion_demo.dart';
 import 'ticker_demo.dart';
 
@@ -290,13 +289,6 @@ class _DemoPageState extends State<DemoPage> {
       appBar: AppBar(
         title: const Text('text_morph_flutter Demo'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.pets),
-            tooltip: 'Brand logo demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const BrandLogoDemoPage()),
-            ),
-          ),
           IconButton(
             icon: const Icon(Icons.speed),
             tooltip: 'Dashboard ticker demo (MorphCache)',
