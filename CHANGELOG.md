@@ -57,6 +57,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   a query is edited back and forth). Pass one to `MorphingText.cache` or
   `TextMorph.between`'s new `cache` parameter; `null` (the default) never
   caches, matching prior behavior exactly.
+- `MorphingText.textAlign`, single-line horizontal alignment
+  (`left`/`right`/`center`/`start`/`end`/`justify`). `start`/`end` resolve
+  against the ambient `Directionality`; `justify` falls back to `start`,
+  matching how `Text` itself treats a single (i.e. last) line. Defaults to
+  `TextAlign.center`, matching this widget's behavior before `textAlign`
+  existed.
 
 ### Fixed
 

@@ -383,6 +383,13 @@ class TextMorph {
   final double _toWidth;
   final double _idlePulseAmount;
 
+  /// The interpolated line width at `t` — `lerp(fromWidth, toWidth, t)`,
+  /// where `fromWidth`/`toWidth` are how wide `from`/`to` render at their own
+  /// font size. [pathAt]/[frameAt] always center their result around `x =
+  /// 0` regardless of alignment; this is what [MorphingText] reads to place
+  /// that centered result within its box under a non-center [TextAlign].
+  double widthAt(double t) => _lerp(_fromWidth, _toWidth, t);
+
   /// Returns the interpolated string outline at `t`, where `t = 0`
   /// reproduces `from` and `t = 1` reproduces `to`, both horizontally
   /// centered around x = 0.

@@ -4,7 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:glyph_path/glyph_path.dart';
+import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
 const double _fontSize = 64;
@@ -20,6 +20,7 @@ typedef _Frame = ({
   double toStrokeWidth,
   double ascender,
   double descender,
+  double alignFraction,
 });
 
 void main() {
@@ -70,6 +71,8 @@ void main() {
       ascender: painter.ascender as double,
       // ignore: avoid_dynamic_calls
       descender: painter.descender as double,
+      // ignore: avoid_dynamic_calls
+      alignFraction: painter.alignFraction as double,
     );
   }
 
@@ -105,6 +108,8 @@ void main() {
     Paint Function(ui.Rect bounds, double t)? strokePaintBuilder,
     bool announceChanges = false,
     TextScaler? textScaler,
+    TextAlign textAlign = TextAlign.center,
+    TextDirection? textDirection,
   }) {
     Widget child = MorphingText(
       font: font_ ?? font,
@@ -119,12 +124,16 @@ void main() {
       paintBuilder: paintBuilder,
       strokePaintBuilder: strokePaintBuilder,
       announceChanges: announceChanges,
+      textAlign: textAlign,
     );
     if (textScaler != null) {
       child = MediaQuery(
         data: const MediaQueryData().copyWith(textScaler: textScaler),
         child: child,
       );
+    }
+    if (textDirection != null) {
+      child = Directionality(textDirection: textDirection, child: child);
     }
     return MaterialApp(home: SizedBox(width: 400, height: 400, child: child));
   }
@@ -744,5 +753,136 @@ void main() {
         expect(capturedT, isNotNull);
       },
     );
+
+    group('textAlign', () {
+      testWidgets('defaults to center, matching pre-textAlign behavior', (
+        WidgetTester tester,
+      ) async {
+        await tester.pumpWidget(
+          buildApp(target: TextSource(font: font, text: 'A')),
+        );
+        await tester.pump();
+        expect(currentFrame(tester).alignFraction, 0.5);
+      });
+
+      for (final (TextAlign align, double expected) in <(TextAlign, double)>[
+        (TextAlign.left, 0.0),
+        (TextAlign.center, 0.5),
+        (TextAlign.right, 1.0),
+      ]) {
+        testWidgets(
+          '$align resolves to an alignFraction of $expected regardless of '
+          'Directionality',
+          (WidgetTester tester) async {
+            await tester.pumpWidget(
+              buildApp(
+                target: TextSource(font: font, text: 'A'),
+                textAlign: align,
+                textDirection: TextDirection.rtl,
+              ),
+            );
+            await tester.pump();
+            expect(currentFrame(tester).alignFraction, expected);
+          },
+        );
+      }
+
+      for (final (
+        TextDirection direction,
+        double startFraction,
+      ) in <(TextDirection, double)>[
+        (TextDirection.ltr, 0.0),
+        (TextDirection.rtl, 1.0),
+      ]) {
+        testWidgets(
+          'start/end resolve against $direction the same way Text does',
+          (WidgetTester tester) async {
+            await tester.pumpWidget(
+              buildApp(
+                target: TextSource(font: font, text: 'A'),
+                textAlign: TextAlign.start,
+                textDirection: direction,
+              ),
+            );
+            await tester.pump();
+            expect(currentFrame(tester).alignFraction, startFraction);
+
+            await tester.pumpWidget(
+              buildApp(
+                target: TextSource(font: font, text: 'A'),
+                textAlign: TextAlign.end,
+                textDirection: direction,
+              ),
+            );
+            await tester.pump();
+            expect(currentFrame(tester).alignFraction, 1.0 - startFraction);
+          },
+        );
+      }
+
+      testWidgets(
+        'justify falls back to start, matching how Text treats a single '
+        '(i.e. last) line under justify',
+        (WidgetTester tester) async {
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'A'),
+              textAlign: TextAlign.justify,
+              textDirection: TextDirection.rtl,
+            ),
+          );
+          await tester.pump();
+          expect(currentFrame(tester).alignFraction, 1.0);
+        },
+      );
+
+      testWidgets(
+        'left/right actually shift where the shape is drawn, not just the '
+        'reported alignFraction',
+        (WidgetTester tester) async {
+          final TextSource target = TextSource(font: font, text: 'W');
+
+          await tester.pumpWidget(
+            buildApp(target: target, textAlign: TextAlign.left),
+          );
+          await tester.pump();
+          final _Frame leftFrame = currentFrame(tester);
+          final double leftContentWidth = leftFrame.morph.widthAt(
+            leftFrame.t,
+          );
+          final double leftDx =
+              leftFrame.alignFraction * (400 - leftContentWidth) +
+              leftContentWidth / 2;
+
+          await tester.pumpWidget(
+            buildApp(target: target, textAlign: TextAlign.right),
+          );
+          await tester.pump();
+          final _Frame rightFrame = currentFrame(tester);
+          final double rightContentWidth = rightFrame.morph.widthAt(
+            rightFrame.t,
+          );
+          final double rightDx =
+              rightFrame.alignFraction * (400 - rightContentWidth) +
+              rightContentWidth / 2;
+
+          expect(
+            leftDx,
+            closeTo(leftContentWidth / 2, 0.001),
+            reason: 'left alignment should place the shape flush left',
+          );
+          expect(
+            rightDx,
+            closeTo(400 - rightContentWidth / 2, 0.001),
+            reason: 'right alignment should place the shape flush right',
+          );
+          expect(
+            rightDx,
+            greaterThan(leftDx),
+            reason: 'right-aligned content should draw further right',
+          );
+        },
+      );
+    });
   });
 }

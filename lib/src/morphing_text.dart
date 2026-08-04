@@ -3,7 +3,10 @@
 library;
 
 import 'package:flutter/material.dart';
-import 'package:glyph_path/glyph_path.dart';
+// `glyph_path` exports its own `TextAlign` (left/center/right only); hidden
+// here so the unqualified name resolves to `flutter`'s richer enum (which
+// also has `start`/`end`/`justify`) instead of an ambiguous-import error.
+import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 
 import 'morph_cache.dart';
 import 'morph_options.dart';
@@ -47,6 +50,7 @@ class MorphingText extends StatefulWidget {
     this.options = const MorphOptions(),
     this.announceChanges = false,
     this.cache,
+    this.textAlign = TextAlign.center,
   }) : assert(strokeWidth > 0, 'strokeWidth must be positive');
 
   /// The parsed font providing glyph outlines and reference line metrics.
@@ -141,6 +145,19 @@ class MorphingText extends StatefulWidget {
   /// widget) — the same way [font] itself is parsed once and reused rather
   /// than rebuilt every frame. See [MorphCache] for sizing guidance.
   final MorphCache? cache;
+
+  /// Horizontal alignment of the whole string within this widget's box.
+  /// `TextAlign.center` (the default) matches this widget's behavior
+  /// before this field existed. `.start`/`.end` resolve against the ambient
+  /// [Directionality] the same way [Text] does; `.justify` has no
+  /// meaningful effect on a single line and falls back to `.start`'s
+  /// behavior, matching how [Text] itself treats a single (i.e. last) line
+  /// under `.justify`.
+  ///
+  /// This only changes where the morph is *drawn* as a whole — it doesn't
+  /// add per-line wrapping, bidi reordering, or mirrored glyphs; see the
+  /// package README's "Known limitations" for what's still missing there.
+  final TextAlign textAlign;
 
   @override
   State<MorphingText> createState() => _MorphingTextState();
@@ -423,11 +440,36 @@ class _MorphingTextState extends State<MorphingText>
               strokePaintBuilder: widget.strokePaintBuilder,
               ascender: _lerpD(_fromAscender, _toAscender, t),
               descender: _lerpD(_fromDescender, _toDescender, t),
+              alignFraction: _resolveAlignFraction(
+                widget.textAlign,
+                Directionality.of(context),
+              ),
             ),
           );
         },
       ),
     );
+  }
+}
+
+/// Resolves [align] against [direction] into where the morph's own
+/// horizontal center should land within its box, as a fraction of the
+/// leftover space (`0` = flush left, `0.5` = centered, `1` = flush right) —
+/// see `_MorphingTextPainter.paint` for how this combines with the morph's
+/// current width.
+double _resolveAlignFraction(TextAlign align, TextDirection direction) {
+  switch (align) {
+    case TextAlign.left:
+      return 0.0;
+    case TextAlign.right:
+      return 1.0;
+    case TextAlign.center:
+      return 0.5;
+    case TextAlign.start:
+    case TextAlign.justify:
+      return direction == TextDirection.ltr ? 0.0 : 1.0;
+    case TextAlign.end:
+      return direction == TextDirection.ltr ? 1.0 : 0.0;
   }
 }
 
@@ -445,6 +487,7 @@ class _MorphingTextPainter extends CustomPainter {
     required this.strokePaintBuilder,
     required this.ascender,
     required this.descender,
+    required this.alignFraction,
   });
 
   final TextMorph morph;
@@ -459,6 +502,8 @@ class _MorphingTextPainter extends CustomPainter {
   final Paint Function(Rect bounds, double t)? strokePaintBuilder;
   final double ascender;
   final double descender;
+  // See `_resolveAlignFraction` — 0 flush left, 0.5 centered, 1 flush right.
+  final double alignFraction;
 
   Color get _color => Color.lerp(fromColor, toColor, t)!;
   // `Color.lerp` treats a `null` side as a fully transparent version of the
@@ -539,9 +584,17 @@ class _MorphingTextPainter extends CustomPainter {
     final MorphFrame frame = morph.frameAt(t);
     final double textHeight = ascender - descender;
     final double baselineY = (size.height + textHeight) / 2 - ascender;
+    // `morph`'s own geometry is always centered around x = 0 (see
+    // `TextMorph.pathAt`'s doc), so placing its center at `size.width / 2`
+    // (alignFraction == 0.5) reproduces the old, always-centered behavior
+    // exactly; a non-center alignment instead places its *edge* — offset by
+    // its own half-width — flush against the corresponding side of the box.
+    final double contentWidth = morph.widthAt(t);
+    final double dx =
+        alignFraction * (size.width - contentWidth) + contentWidth / 2;
 
     canvas.save();
-    canvas.translate(size.width / 2, baselineY + ascender);
+    canvas.translate(dx, baselineY + ascender);
     canvas.scale(1, -1);
     for (final Paint paint in _paintsFor(frame.shapePath)) {
       canvas.drawPath(frame.shapePath, paint);
@@ -564,7 +617,8 @@ class _MorphingTextPainter extends CustomPainter {
       oldDelegate.fromStrokeWidth != fromStrokeWidth ||
       oldDelegate.toStrokeWidth != toStrokeWidth ||
       oldDelegate.paintBuilder != paintBuilder ||
-      oldDelegate.strokePaintBuilder != strokePaintBuilder;
+      oldDelegate.strokePaintBuilder != strokePaintBuilder ||
+      oldDelegate.alignFraction != alignFraction;
 }
 
 /// A [MorphSource] wrapping a [TextMorph]'s exact current shape at [_t] —

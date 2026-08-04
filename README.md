@@ -69,6 +69,13 @@ currently displayed and animates between them.
 - **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
   engine `MorphingText` is built on, exported for callers who want to drive
   their own `CustomPainter` instead of using the widget directly.
+- **`MorphingText.textAlign`** — single-line horizontal alignment
+  (`left`/`right`/`center`; `start`/`end` resolve against the ambient
+  `Directionality`, and `justify` falls back to `start`, matching how `Text`
+  itself treats a single/last line). `TextAlign.center` (the default)
+  matches this widget's behavior before `textAlign` existed. This only
+  changes where the morph is drawn as a whole — see "Known limitations"
+  below for what full RTL/bidi support would still need.
 - **`MorphCache`** — an opt-in, `cacherine`-backed cache for `PathMorph`'s
   most expensive per-transition work (contour pairing/alignment). Pass one
   instance to `MorphingText.cache` (or `TextMorph.between`'s `cache`
@@ -86,10 +93,13 @@ speed/search icons — the ticker and search-suggestion `MorphCache` demos).
 
 ## Known limitations
 
-- **Single line, centered, LTR only.** `MorphingText` lays out and centers a
-  single line of text; there's no line wrapping, `TextAlign`, or
-  right-to-left/bidi support. Multi-line or RTL text needs a different
-  widget built around the same `TextMorph`/`PathMorph` geometry layer.
+- **Single line, LTR text order only.** `MorphingText` lays out a single line
+  of text and supports `left`/`right`/`center`/`start`/`end` alignment via
+  `textAlign`, but there's no line wrapping and no right-to-left/bidi
+  support — glyph order always follows the font's left-to-right advance
+  widths, with no Unicode Bidi reordering or mirrored characters (e.g.
+  `(`/`)`). Multi-line or genuinely bidi text needs a different widget built
+  around the same `TextMorph`/`PathMorph` geometry layer.
 - **Accessibility.** `MorphingText` exposes its current `target`'s text as a
   `Semantics` label (so a screen reader reads the string, same as it would
   for equivalent plain text — though a `ShapeSource` target has no text to
