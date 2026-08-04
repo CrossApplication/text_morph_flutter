@@ -1,0 +1,73 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:glyph_path/glyph_path.dart';
+import 'package:text_morph_flutter/src/path_morph.dart';
+import 'package:text_morph_flutter/src/path_sampling.dart';
+
+void main() {
+  group('contoursFromPath', () {
+    test('samples a single closed rectangle into one contour whose bounds '
+        'match the source rect', () {
+      final ui.Path path = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(0, 0, 10, 20));
+
+      final List<Contour> contours = contoursFromPath(path, sampleSpacing: 1);
+      expect(contours, hasLength(1));
+      expect(
+        pathForContours(contours).getBounds(),
+        rectMoreOrEquals(const ui.Rect.fromLTRB(0, 0, 10, 20)),
+      );
+    });
+
+    test('one contour per disjoint sub-path', () {
+      final ui.Path path = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(0, 0, 10, 10))
+        ..addRect(const ui.Rect.fromLTRB(20, 20, 30, 30));
+
+      expect(contoursFromPath(path, sampleSpacing: 1), hasLength(2));
+    });
+
+    test('a smaller sampleSpacing produces more sampled vertices, trading '
+        'off fidelity against contour size', () {
+      final ui.Path path = ui.Path()
+        ..addOval(const ui.Rect.fromLTRB(0, 0, 100, 100));
+
+      final int coarse = contoursFromPath(
+        path,
+        sampleSpacing: 50,
+      ).single.commands.length;
+      final int fine = contoursFromPath(
+        path,
+        sampleSpacing: 2,
+      ).single.commands.length;
+      expect(fine, greaterThan(coarse));
+    });
+
+    test('an empty path yields no contours', () {
+      expect(contoursFromPath(ui.Path()), isEmpty);
+    });
+  });
+}
+
+Matcher rectMoreOrEquals(ui.Rect expected) => _CloseToRect(expected, 1.0);
+
+class _CloseToRect extends Matcher {
+  const _CloseToRect(this.expected, this.tolerance);
+
+  final ui.Rect expected;
+  final double tolerance;
+
+  @override
+  bool matches(Object? item, Map<dynamic, dynamic> matchState) {
+    if (item is! ui.Rect) return false;
+    return (item.left - expected.left).abs() <= tolerance &&
+        (item.top - expected.top).abs() <= tolerance &&
+        (item.right - expected.right).abs() <= tolerance &&
+        (item.bottom - expected.bottom).abs() <= tolerance;
+  }
+
+  @override
+  Description describe(Description description) =>
+      description.add('a rect within $tolerance of $expected');
+}

@@ -1,0 +1,65 @@
+/// Samples a `dart:ui` [Path] into [Contour]s for use as [ShapeSource]
+/// input — the sampling-based counterpart to `pathForContours`, needed
+/// because [Path] doesn't expose the drawing commands it was built from.
+library;
+
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:glyph_path/glyph_path.dart';
+
+/// Samples [path] into polyline-approximated [Contour]s, one per sub-path
+/// reported by [ui.Path.computeMetrics] — the entry point for morphing an
+/// arbitrary [ui.Path] (e.g. one sampled from an icon, drawn by hand, or
+/// built via `Path.combine`) through `ShapeSource`.
+///
+/// [ui.Path] doesn't expose the `moveTo`/`cubicTo`/... commands it was built
+/// from — only sampled points and tangents along its length via
+/// [ui.PathMetric.getTangentForOffset] — so, unlike `pathForContours`
+/// (which builds a [ui.Path] from [Contour]s losslessly, since it only has
+/// to emit drawing commands), this direction is necessarily an
+/// approximation: each sub-path is walked in [sampleSpacing]-apart
+/// arc-length steps and the samples connected with straight [LineTo]
+/// segments, so curved sections of [path] become short polylines rather
+/// than exact Béziers. A smaller [sampleSpacing] tracks curves more closely
+/// at the cost of more vertices — and, downstream, more `PathMorph` work per
+/// contour.
+///
+/// The returned [Contour]s are in [path]'s own coordinate space — typically
+/// Y-down, like every other `dart:ui` [Path] — so pass `flipY: true` to
+/// `ShapeSource` the same way you would for contours parsed from SVG path
+/// data.
+///
+/// A sub-path with fewer than two sampled points (a degenerate/empty
+/// sub-path) is skipped.
+List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
+  assert(sampleSpacing > 0, 'sampleSpacing must be positive');
+  final List<Contour> contours = <Contour>[];
+  for (final ui.PathMetric metric in path.computeMetrics()) {
+    final double length = metric.length;
+    if (length <= 0) continue;
+
+    final int steps = math.max(1, (length / sampleSpacing).ceil());
+    final List<PathCommand> commands = <PathCommand>[];
+    for (int i = 0; i <= steps; i++) {
+      final double distance = math.min(i * length / steps, length);
+      final ui.Tangent? tangent = metric.getTangentForOffset(distance);
+      if (tangent == null) continue;
+      final ui.Offset p = tangent.position;
+      commands.add(commands.isEmpty ? MoveTo(p.dx, p.dy) : LineTo(p.dx, p.dy));
+    }
+    if (commands.length < 2) continue;
+    commands.add(ClosePath());
+
+    final ({WindingDirection winding, double signedArea}) result =
+        computeWindingResult(commands);
+    contours.add(
+      Contour(
+        commands: commands,
+        winding: result.winding,
+        signedArea: result.signedArea,
+      ),
+    );
+  }
+  return contours;
+}

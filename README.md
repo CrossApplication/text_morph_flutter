@@ -65,6 +65,9 @@ currently displayed and animates between them.
     fitted to the surrounding text's size. `target` can switch between
     `TextSource` and `ShapeSource` freely — morphing text into a shape and
     back uses the exact same mechanism as morphing text into different text.
+    `ShapeSource.fromPath` builds one directly from a `dart:ui` `Path`
+    instead, sampling it via `PathMetric` since `Path` doesn't expose the
+    drawing commands it was built from.
 - **`MorphOptions`** — tuning knobs layered under `MorphStyle`: how glyphs
   from the two strings are paired when they don't correspond one-to-one
   (`GlyphAlignment`), an idle "pulse" or non-affine "wobble" detour to give

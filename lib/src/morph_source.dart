@@ -7,6 +7,8 @@ import 'dart:ui' as ui;
 
 import 'package:glyph_path/glyph_path.dart';
 
+import 'path_sampling.dart';
+
 /// One endpoint of a morph transition.
 ///
 /// [TextMorph] doesn't care which kind of [MorphSource] `from`/`to` are, or
@@ -17,9 +19,9 @@ import 'package:glyph_path/glyph_path.dart';
 ///
 /// This is also the extension point for future source kinds: anything that
 /// can ultimately produce contours plus a reference bounding box (e.g. one
-/// parsed from SVG path data, or sampled from a `dart:ui` `Path` via
-/// `Path.computeMetrics()`) can be built as another [ShapeSource] input
-/// path without touching [TextMorph] or [MorphingText] at all.
+/// parsed from SVG path data — or, for a `dart:ui` `Path` directly, see
+/// [ShapeSource.fromPath]) can be built as another [ShapeSource] input path
+/// without touching [TextMorph] or [MorphingText] at all.
 abstract class MorphSource {
   /// Const constructor for subclasses.
   const MorphSource();
@@ -207,9 +209,10 @@ class TextSource extends MorphSource {
 ///
 /// This constructor is the shared landing spot for future shape sources
 /// built from other formats: anything that can produce [contours] plus a
-/// [sourceBounds] (an SVG path data parser, or a `dart:ui` `Path` sampled
-/// via `Path.computeMetrics()`) only needs to build a [ShapeSource] this
-/// way and gets this same fitting behavior for free.
+/// [sourceBounds] (e.g. an SVG path data parser) only needs to build a
+/// [ShapeSource] this way and gets this same fitting behavior for free. A
+/// `dart:ui` [ui.Path] specifically doesn't need one — see
+/// [ShapeSource.fromPath].
 ///
 /// Unlike [TextSource], equality is by identity: comparing [contours]
 /// deeply on every rebuild would be expensive for a shape with many
@@ -226,6 +229,37 @@ class ShapeSource extends MorphSource {
            ? <Contour>[for (final Contour c in contours) c.flipY()]
            : contours,
        _sourceBounds = sourceBounds;
+
+  /// Creates a [ShapeSource] by sampling [path]'s outline with
+  /// [contoursFromPath] instead of requiring pre-built [Contour]s — the
+  /// entry point for morphing an arbitrary `dart:ui` [Path] (hand-drawn,
+  /// sampled from an icon, built via `Path.combine`, ...) that has no
+  /// [Contour] representation of its own.
+  ///
+  /// [path] doesn't expose the drawing commands it was built from, so this
+  /// samples it at [sampleSpacing]-apart arc-length steps and connects the
+  /// samples with straight segments — see [contoursFromPath] for exactly
+  /// what that trades off. [flipY] defaults to `true` here (unlike the
+  /// plain [ShapeSource] constructor) since a directly-drawn [ui.Path] is
+  /// essentially always in `dart:ui`'s Y-down convention, not
+  /// `glyph_path`'s Y-up one.
+  ///
+  /// [sourceBounds] defaults to [path]'s own [ui.Path.getBounds] — rather
+  /// than the tight bounds of the sampled points — so the fit this source
+  /// resolves to matches what the caller actually drew regardless of
+  /// [sampleSpacing].
+  factory ShapeSource.fromPath(
+    ui.Path path, {
+    ui.Rect? sourceBounds,
+    bool flipY = true,
+    double sampleSpacing = 2.0,
+  }) {
+    return ShapeSource(
+      contoursFromPath(path, sampleSpacing: sampleSpacing),
+      sourceBounds: sourceBounds ?? path.getBounds(),
+      flipY: flipY,
+    );
+  }
 
   final List<Contour> _contours;
   final ui.Rect? _sourceBounds;

@@ -349,6 +349,82 @@ void main() {
       );
       expect(morph.pathAt(0.5).getBounds().isEmpty, isFalse);
     });
+
+    test('ShapeSource.fromPath samples a dart:ui Path and fits it the same '
+        'way a hand-built Contour list would', () {
+      final ui.Path uiPath = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(5, 5, 15, 25));
+
+      // flipY: false, matching the plain-ShapeSource test above, since this
+      // rect's numbers are deliberately identical to that test's — passing
+      // the default flipY: true here would additionally negate Y, breaking
+      // the intended apples-to-apples comparison.
+      final ShapeSource shape = ShapeSource.fromPath(
+        uiPath,
+        sampleSpacing: 1,
+        flipY: false,
+      );
+      final ui.Rect bounds = _pathOf(
+        shape
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+      ).getBounds();
+
+      // Same 10x20-at-(5,5) rect as the hand-built-Contour test above, so
+      // the fit result (height == fontSize, width scaled, left/baseline at
+      // 0) should match exactly, modulo the polyline sampling's tolerance.
+      expect(bounds.height, closeTo(_fontSize, 0.5));
+      expect(bounds.width, closeTo(_fontSize / 2, 0.5));
+      expect(bounds.left, closeTo(0, 0.5));
+      expect(bounds.top, closeTo(0, 0.5));
+    });
+
+    test('ShapeSource.fromPath defaults sourceBounds to the Path\'s own '
+        'getBounds(), matching what passing it explicitly produces', () {
+      final ui.Path uiPath = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(0, 0, 40, 10));
+
+      final ShapeSource implicit = ShapeSource.fromPath(
+        uiPath,
+        sampleSpacing: 1,
+      );
+      final ShapeSource explicit = ShapeSource.fromPath(
+        uiPath,
+        sampleSpacing: 1,
+        sourceBounds: uiPath.getBounds(),
+      );
+
+      final ui.Rect implicitBounds = _pathOf(
+        implicit
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+      ).getBounds();
+      final ui.Rect explicitBounds = _pathOf(
+        explicit
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+      ).getBounds();
+
+      expect(implicitBounds.width, closeTo(explicitBounds.width, 0.001));
+      expect(implicitBounds.height, closeTo(explicitBounds.height, 0.001));
+    });
+
+    test('TextMorph.between morphs text into a Path-derived shape without '
+        'throwing', () {
+      final ui.Path uiPath = ui.Path()
+        ..addOval(const ui.Rect.fromLTRB(-25, -25, 25, 25));
+      final ShapeSource circle = ShapeSource.fromPath(uiPath);
+
+      final TextMorph morph = TextMorph.between(
+        from: TextSource(font: font, text: 'O'),
+        to: circle,
+        fontSize: _fontSize,
+      );
+      expect(morph.pathAt(0.5).getBounds().isEmpty, isFalse);
+    });
   });
 }
 

@@ -93,6 +93,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A `target` change paired with a `fontSize` change now animates the size
   alongside the shape morph instead of snapping `from` to the new size the
   instant the transition starts, which made the size change invisible.
+- `ShapeSource.fromPath`, a named constructor that samples an arbitrary
+  `dart:ui` `Path` (hand-drawn, sampled from an icon, built via
+  `Path.combine`, ...) into contours instead of requiring the caller to
+  build a `List<Contour>` themselves — `Path` doesn't expose the drawing
+  commands it was built from, so this walks each sub-path's
+  `PathMetric` at `sampleSpacing`-apart arc-length steps and connects the
+  samples into a polyline, trading fidelity for vertex count.
 
 ### Changed
 
