@@ -7,6 +7,10 @@ import 'package:flutter/material.dart';
 // here so the unqualified name resolves to `flutter`'s richer enum (which
 // also has `start`/`end`/`justify`) instead of an ambiguous-import error.
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
+// Re-imported under a prefix for just its `TextAlign` — `TextMorph`'s
+// geometry layer speaks this plain left/center/right enum (see
+// `_resolveLineAlign`), not Flutter's richer one.
+import 'package:glyph_path/glyph_path.dart' as gp show TextAlign;
 
 import 'morph_cache.dart';
 import 'morph_options.dart';
@@ -146,7 +150,11 @@ class MorphingText extends StatefulWidget {
   /// than rebuilt every frame. See [MorphCache] for sizing guidance.
   final MorphCache? cache;
 
-  /// Horizontal alignment of the whole string within this widget's box.
+  /// Horizontal alignment of the whole string within this widget's box —
+  /// and, when [target] resolves to more than one line (a [TextSource]
+  /// with `\n` or `maxWidth`, see there), how those lines align relative to
+  /// each other too, so a multi-line block's own internal alignment always
+  /// matches how it's placed in the box.
   /// `TextAlign.center` (the default) matches this widget's behavior
   /// before this field existed. `.start`/`.end` resolve against the ambient
   /// [Directionality] the same way [Text] does; `.justify` has no
@@ -154,9 +162,8 @@ class MorphingText extends StatefulWidget {
   /// behavior, matching how [Text] itself treats a single (i.e. last) line
   /// under `.justify`.
   ///
-  /// This only changes where the morph is *drawn* as a whole — it doesn't
-  /// add per-line wrapping, bidi reordering, or mirrored glyphs; see the
-  /// package README's "Known limitations" for what's still missing there.
+  /// This doesn't add bidi reordering or mirrored glyphs; see the package
+  /// README's "Known limitations" for what's still missing there.
   final TextAlign textAlign;
 
   @override
@@ -178,6 +185,14 @@ class _MorphingTextState extends State<MorphingText>
   // system text-scale change even when no widget field changed at all (see
   // `didChangeDependencies`).
   late double _morphFontSize;
+  // The `Directionality`-resolved inter-line alignment `_morph` was last
+  // built with — mirrors `_morphFontSize`'s role: `Directionality` isn't
+  // safe to read in `initState` either, so this starts as a placeholder
+  // (see `initState`) corrected in the guaranteed-to-follow
+  // `didChangeDependencies`, and is otherwise compared against a freshly
+  // resolved value to catch a `Directionality`-only change (affecting
+  // `start`/`end`/`justify` text) with no other widget field involved.
+  late gp.TextAlign _resolvedLineAlign;
   // The line-metrics transition's endpoints — mirror `_fromColor`/`_toColor`
   // below rather than a single fixed value, so the vertical centering offset
   // (derived from these in `build()`) animates in step with the shape's own
@@ -214,15 +229,18 @@ class _MorphingTextState extends State<MorphingText>
     );
     _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     _displayedTarget = widget.target;
-    // `MediaQuery` isn't safe to read yet in `initState` — resolved for
-    // real in the `didChangeDependencies` call that's guaranteed to follow
-    // before the first `build()`, using `widget.fontSize` unscaled here
-    // only as a placeholder `_morphFontSize` for that first comparison to
-    // land against.
+    // Neither `MediaQuery` nor `Directionality` is safe to read yet in
+    // `initState` — both are resolved for real in the
+    // `didChangeDependencies` call that's guaranteed to follow before the
+    // first `build()`, using `widget.fontSize` unscaled and a
+    // `TextDirection.ltr` guess here only as placeholders for that first
+    // comparison to land against.
+    _resolvedLineAlign = _resolveLineAlign(widget.textAlign, TextDirection.ltr);
     _morph = _buildMorph(
       from: widget.target,
       to: widget.target,
       fontSize: widget.fontSize,
+      textAlign: _resolvedLineAlign,
     );
     _morphFontSize = widget.fontSize;
     final (double ascender, double descender) = _metricsFor(widget.fontSize);
@@ -243,6 +261,7 @@ class _MorphingTextState extends State<MorphingText>
     required MorphSource to,
     required double fontSize,
     double? fromFontSize,
+    required gp.TextAlign textAlign,
   }) {
     return TextMorph.between(
       from: from,
@@ -253,22 +272,31 @@ class _MorphingTextState extends State<MorphingText>
       stagger: widget.stagger,
       options: widget.options,
       cache: widget.cache,
+      textAlign: textAlign,
     );
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Catches a system/ambient text-scale change on its own — one that
-    // doesn't touch any `MorphingText` field, so `didUpdateWidget` never
-    // runs — the same way `didUpdateWidget` below catches every other
-    // input this widget's geometry depends on. A no-op whenever the
-    // resolved size hasn't actually moved, including right after
-    // `didUpdateWidget` already handled the same change this frame.
+    // Catches a system/ambient text-scale or `Directionality` change on its
+    // own — one that doesn't touch any `MorphingText` field, so
+    // `didUpdateWidget` never runs — the same way `didUpdateWidget` below
+    // catches every other input this widget's geometry depends on. A no-op
+    // whenever neither resolved value has actually moved, including right
+    // after `didUpdateWidget` already handled the same change this frame.
     final double resolvedFontSize = _resolvedFontSize(context);
-    if (resolvedFontSize == _morphFontSize) return;
+    final gp.TextAlign resolvedLineAlign = _resolveLineAlign(
+      widget.textAlign,
+      Directionality.of(context),
+    );
+    if (resolvedFontSize == _morphFontSize &&
+        resolvedLineAlign == _resolvedLineAlign) {
+      return;
+    }
     _rebuildFor(
       resolvedFontSize: resolvedFontSize,
+      resolvedLineAlign: resolvedLineAlign,
       targetChanged: false,
       colorChanged: false,
     );
@@ -279,6 +307,10 @@ class _MorphingTextState extends State<MorphingText>
     super.didUpdateWidget(oldWidget);
     final bool targetChanged = widget.target != _displayedTarget;
     final double resolvedFontSize = _resolvedFontSize(context);
+    final gp.TextAlign resolvedLineAlign = _resolveLineAlign(
+      widget.textAlign,
+      Directionality.of(context),
+    );
     // fontSize/font affect the geometry `_morph` bakes in (positions, glyph
     // scale) just as much as target/style/stagger/options do, but weren't
     // originally compared here at all — so changing only the font size left
@@ -286,6 +318,12 @@ class _MorphingTextState extends State<MorphingText>
     // transition. See ARCHITECTURE_REVIEW.md #1.
     final bool metricsChanged =
         resolvedFontSize != _morphFontSize || widget.font != oldWidget.font;
+    // `textAlign` used to be a pure paint-time concern (see
+    // `_resolveAlignFraction`, still true for single-line content), but now
+    // also affects multi-line geometry (inter-line alignment, baked in by
+    // `TextSource.resolveElements`), so a change needs the same rebuild path
+    // as `metricsChanged` rather than only affecting the next `build()`.
+    final bool lineAlignChanged = resolvedLineAlign != _resolvedLineAlign;
     // Compared against `_toColor` etc. (the color last intended), not
     // `oldWidget`, for the same reason `targetChanged` above is compared
     // against `_displayedTarget` — see its comment.
@@ -296,6 +334,7 @@ class _MorphingTextState extends State<MorphingText>
     final bool needsRebuild =
         targetChanged ||
         metricsChanged ||
+        lineAlignChanged ||
         colorChanged ||
         widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
@@ -304,6 +343,7 @@ class _MorphingTextState extends State<MorphingText>
     if (needsRebuild) {
       _rebuildFor(
         resolvedFontSize: resolvedFontSize,
+        resolvedLineAlign: resolvedLineAlign,
         targetChanged: targetChanged,
         colorChanged: colorChanged,
       );
@@ -322,6 +362,7 @@ class _MorphingTextState extends State<MorphingText>
   /// animation only when there's a real transition to play.
   void _rebuildFor({
     required double resolvedFontSize,
+    required gp.TextAlign resolvedLineAlign,
     required bool targetChanged,
     required bool colorChanged,
   }) {
@@ -339,8 +380,10 @@ class _MorphingTextState extends State<MorphingText>
       to: widget.target,
       fontSize: resolvedFontSize,
       fromFontSize: _morphFontSize,
+      textAlign: resolvedLineAlign,
     );
     _morphFontSize = resolvedFontSize;
+    _resolvedLineAlign = resolvedLineAlign;
     _displayedTarget = widget.target;
     // Resync the metrics pair's "from" the same way the color pair's "from"
     // is resynced below — otherwise the vertical centering offset would
@@ -473,6 +516,35 @@ double _resolveAlignFraction(TextAlign align, TextDirection direction) {
   }
 }
 
+/// Resolves [align] against [direction] into the plain left/center/right
+/// alignment [TextMorph]'s geometry layer uses to lay out a multi-line
+/// [TextSource]'s lines relative to each other (see
+/// [MorphSource.resolveElements]) — the same reduction [_resolveAlignFraction]
+/// already does for box placement, just kept separate since it feeds
+/// geometry construction rather than paint-time placement (see
+/// `_MorphingTextState._rebuildFor`). `justify` falls back to `start`'s
+/// resolved side, matching [_resolveAlignFraction] and how [Text] itself
+/// treats a single (i.e. last) line under `justify`.
+gp.TextAlign _resolveLineAlign(TextAlign align, TextDirection direction) {
+  switch (align) {
+    case TextAlign.left:
+      return gp.TextAlign.left;
+    case TextAlign.right:
+      return gp.TextAlign.right;
+    case TextAlign.center:
+      return gp.TextAlign.center;
+    case TextAlign.start:
+    case TextAlign.justify:
+      return direction == TextDirection.ltr
+          ? gp.TextAlign.left
+          : gp.TextAlign.right;
+    case TextAlign.end:
+      return direction == TextDirection.ltr
+          ? gp.TextAlign.right
+          : gp.TextAlign.left;
+  }
+}
+
 class _MorphingTextPainter extends CustomPainter {
   const _MorphingTextPainter({
     required this.morph,
@@ -582,8 +654,16 @@ class _MorphingTextPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final MorphFrame frame = morph.frameAt(t);
-    final double textHeight = ascender - descender;
-    final double baselineY = (size.height + textHeight) / 2 - ascender;
+    // `morph`'s own geometry always keeps the first line's baseline at
+    // glyph-y = 0 and extends upward by `ascender` from there regardless of
+    // how many lines it has (see `TextMorph.heightAt`'s doc), so this is an
+    // exact generalization of the pre-multi-line formula (which was
+    // `(size.height + (ascender - descender)) / 2 - ascender`, then
+    // translated by `+ ascender` below) — for single-line content
+    // `contentHeight` always equals `ascender - descender`, reproducing it
+    // bit-for-bit.
+    final double contentHeight = morph.heightAt(t);
+    final double screenOriginY = (size.height - contentHeight) / 2 + ascender;
     // `morph`'s own geometry is always centered around x = 0 (see
     // `TextMorph.pathAt`'s doc), so placing its center at `size.width / 2`
     // (alignFraction == 0.5) reproduces the old, always-centered behavior
@@ -594,7 +674,7 @@ class _MorphingTextPainter extends CustomPainter {
         alignFraction * (size.width - contentWidth) + contentWidth / 2;
 
     canvas.save();
-    canvas.translate(dx, baselineY + ascender);
+    canvas.translate(dx, screenOriginY);
     canvas.scale(1, -1);
     for (final Paint paint in _paintsFor(frame.shapePath)) {
       canvas.drawPath(frame.shapePath, paint);
@@ -637,7 +717,14 @@ class _InterpolatedSnapshot extends MorphSource {
   final double _fontSize;
 
   @override
-  List<GlyphPathResult> resolveElements(double fontSize) {
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required gp.TextAlign textAlign,
+  }) {
+    // This snapshot's geometry (including any line offsets a multi-line
+    // source baked in — see `TextSource.resolveElements`) is already frozen
+    // at `_t`, so there are no lines left to (re-)align; `textAlign` is
+    // ignored, the same way `ShapeSource` ignores it.
     final List<GlyphPathResult> glyphs = _morph.currentGlyphsAt(_t);
     if (fontSize == _fontSize) return glyphs;
     // `fontSize` differs from the size this snapshot's geometry was baked
@@ -650,6 +737,12 @@ class _InterpolatedSnapshot extends MorphSource {
     return <GlyphPathResult>[
       for (final GlyphPathResult g in glyphs) _scaled(g, factor),
     ];
+  }
+
+  @override
+  double referenceHeight(double fontSize) {
+    final double height = _morph.heightAt(_t);
+    return fontSize == _fontSize ? height : height * (fontSize / _fontSize);
   }
 
   static GlyphPathResult _scaled(GlyphPathResult glyph, double factor) {

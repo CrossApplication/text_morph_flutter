@@ -230,57 +230,56 @@ void main() {
       },
     );
 
-    testWidgets(
-      'a target change paired with a fontSize change animates the '
-      'vertical-centering ascender/descender in step with the shape, '
-      'instead of snapping them to the new fontSize the instant the '
-      'transition starts and misaligning the still-small "from" shape',
-      (WidgetTester tester) async {
-        const Duration duration = Duration(milliseconds: 1000);
-        await tester.pumpWidget(
-          buildApp(
-            target: TextSource(font: font, text: 'H'),
-            fontSize: 50,
-            duration: duration,
-          ),
-        );
-        await tester.pump();
-        final double ascenderAtOldSize = currentFrame(tester).ascender;
+    testWidgets('a target change paired with a fontSize change animates the '
+        'vertical-centering ascender/descender in step with the shape, '
+        'instead of snapping them to the new fontSize the instant the '
+        'transition starts and misaligning the still-small "from" shape', (
+      WidgetTester tester,
+    ) async {
+      const Duration duration = Duration(milliseconds: 1000);
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'H'),
+          fontSize: 50,
+          duration: duration,
+        ),
+      );
+      await tester.pump();
+      final double ascenderAtOldSize = currentFrame(tester).ascender;
 
-        await tester.pumpWidget(
-          buildApp(
-            target: TextSource(font: font, text: 'O'),
-            fontSize: 150,
-            duration: duration,
-          ),
-        );
-        await tester.pump();
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'O'),
+          fontSize: 150,
+          duration: duration,
+        ),
+      );
+      await tester.pump();
 
-        expect(
-          currentFrame(tester).t,
-          0.0,
-          reason: 'a real target change starts a fresh transition at t=0',
-        );
-        expect(
-          currentFrame(tester).ascender,
-          ascenderAtOldSize,
-          reason:
-              'at t=0 the displayed ascender must still match the old '
-              "fontSize the on-screen shape is actually at, not the new "
-              "fontSize's — otherwise the vertical centering offset jumps "
-              'immediately while the shape itself is still animating up '
-              'from the old size',
-        );
+      expect(
+        currentFrame(tester).t,
+        0.0,
+        reason: 'a real target change starts a fresh transition at t=0',
+      );
+      expect(
+        currentFrame(tester).ascender,
+        ascenderAtOldSize,
+        reason:
+            'at t=0 the displayed ascender must still match the old '
+            "fontSize the on-screen shape is actually at, not the new "
+            "fontSize's — otherwise the vertical centering offset jumps "
+            'immediately while the shape itself is still animating up '
+            'from the old size',
+      );
 
-        await tester.pump(duration);
-        final double ascenderAtNewSize = currentFrame(tester).ascender;
-        expect(
-          ascenderAtNewSize,
-          greaterThan(ascenderAtOldSize * 2),
-          reason: 'by t=1 the ascender must have caught up to the new fontSize',
-        );
-      },
-    );
+      await tester.pump(duration);
+      final double ascenderAtNewSize = currentFrame(tester).ascender;
+      expect(
+        ascenderAtNewSize,
+        greaterThan(ascenderAtOldSize * 2),
+        reason: 'by t=1 the ascender must have caught up to the new fontSize',
+      );
+    });
 
     testWidgets(
       'a font-only change (no target change) rebuilds without throwing',
@@ -759,7 +758,9 @@ void main() {
         WidgetTester tester,
       ) async {
         await tester.pumpWidget(
-          buildApp(target: TextSource(font: font, text: 'A')),
+          buildApp(
+            target: TextSource(font: font, text: 'A'),
+          ),
         );
         await tester.pump();
         expect(currentFrame(tester).alignFraction, 0.5);
@@ -787,13 +788,11 @@ void main() {
         );
       }
 
-      for (final (
-        TextDirection direction,
-        double startFraction,
-      ) in <(TextDirection, double)>[
-        (TextDirection.ltr, 0.0),
-        (TextDirection.rtl, 1.0),
-      ]) {
+      for (final (TextDirection direction, double startFraction)
+          in <(TextDirection, double)>[
+            (TextDirection.ltr, 0.0),
+            (TextDirection.rtl, 1.0),
+          ]) {
         testWidgets(
           'start/end resolve against $direction the same way Text does',
           (WidgetTester tester) async {
@@ -847,9 +846,7 @@ void main() {
           );
           await tester.pump();
           final _Frame leftFrame = currentFrame(tester);
-          final double leftContentWidth = leftFrame.morph.widthAt(
-            leftFrame.t,
-          );
+          final double leftContentWidth = leftFrame.morph.widthAt(leftFrame.t);
           final double leftDx =
               leftFrame.alignFraction * (400 - leftContentWidth) +
               leftContentWidth / 2;
@@ -883,6 +880,67 @@ void main() {
           );
         },
       );
+    });
+
+    group('multi-line', () {
+      testWidgets(
+        'a multi-line (explicit \\n) target builds and paints without '
+        'throwing, reporting a taller block than an equivalent single-line '
+        'target at the same fontSize',
+        (WidgetTester tester) async {
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'Hi'),
+            ),
+          );
+          await tester.pump();
+          final _Frame singleLine = currentFrame(tester);
+          final double singleLineHeight = singleLine.morph.heightAt(
+            singleLine.t,
+          );
+
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'Hello\nWorld'),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final _Frame multiLine = currentFrame(tester);
+
+          expect(tester.takeException(), isNull);
+          expect(
+            multiLine.morph.heightAt(multiLine.t),
+            greaterThan(singleLineHeight),
+          );
+        },
+      );
+
+      testWidgets('a target change growing from one line to two lines animates '
+          'through the transition without throwing, at several points along '
+          'the timeline', (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 400);
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'Hi'),
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'Hello\nWorld'),
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      });
     });
   });
 }

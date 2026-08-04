@@ -55,7 +55,11 @@ currently displayed and animates between them.
 
 - **`MorphSource`** — a morph endpoint. `target` (and, implicitly, whatever
   was displayed before it) is one. Two implementations ship today:
-  - **`TextSource`** — renders a string in a `Font`.
+  - **`TextSource`** — renders a string in a `Font`. `text` may contain
+    explicit `\n` line breaks, and `maxWidth` additionally word-wraps
+    against a fixed width — both flow through the same per-glyph alignment/
+    stagger/caching pipeline as single-line text (see "Known limitations"
+    below for what multi-line still doesn't cover).
   - **`ShapeSource`** — renders an arbitrary vector shape (a list of
     `glyph_path` `Contour`s, e.g. parsed from SVG path data or built by hand)
     fitted to the surrounding text's size. `target` can switch between
@@ -69,13 +73,16 @@ currently displayed and animates between them.
 - **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
   engine `MorphingText` is built on, exported for callers who want to drive
   their own `CustomPainter` instead of using the widget directly.
-- **`MorphingText.textAlign`** — single-line horizontal alignment
+- **`MorphingText.textAlign`** — horizontal alignment
   (`left`/`right`/`center`; `start`/`end` resolve against the ambient
   `Directionality`, and `justify` falls back to `start`, matching how `Text`
   itself treats a single/last line). `TextAlign.center` (the default)
-  matches this widget's behavior before `textAlign` existed. This only
-  changes where the morph is drawn as a whole — see "Known limitations"
-  below for what full RTL/bidi support would still need.
+  matches this widget's behavior before `textAlign` existed. For multi-line
+  content (see `TextSource` above), the same value also controls how the
+  lines align relative to each other, so a paragraph's own internal
+  alignment always matches how the whole block is placed in the box. See
+  "Known limitations" below for what full RTL/bidi support would still
+  need.
 - **`MorphCache`** — an opt-in, `cacherine`-backed cache for `PathMorph`'s
   most expensive per-transition work (contour pairing/alignment). Pass one
   instance to `MorphingText.cache` (or `TextMorph.between`'s `cache`
@@ -93,13 +100,14 @@ speed/search icons — the ticker and search-suggestion `MorphCache` demos).
 
 ## Known limitations
 
-- **Single line, LTR text order only.** `MorphingText` lays out a single line
-  of text and supports `left`/`right`/`center`/`start`/`end` alignment via
-  `textAlign`, but there's no line wrapping and no right-to-left/bidi
-  support — glyph order always follows the font's left-to-right advance
-  widths, with no Unicode Bidi reordering or mirrored characters (e.g.
-  `(`/`)`). Multi-line or genuinely bidi text needs a different widget built
-  around the same `TextMorph`/`PathMorph` geometry layer.
+- **LTR text order only.** `MorphingText` supports multiple lines (`\n` and
+  `maxWidth` word-wrap via `TextSource`) and `left`/`right`/`center`/
+  `start`/`end`/`justify` alignment via `textAlign`, applied consistently to
+  both inter-line alignment and whole-block box placement — but there's no
+  right-to-left/bidi support: glyph order always follows the font's
+  left-to-right advance widths, with no Unicode Bidi reordering or mirrored
+  characters (e.g. `(`/`)`). Genuinely bidi text needs a different widget
+  built around the same `TextMorph`/`PathMorph` geometry layer.
 - **Accessibility.** `MorphingText` exposes its current `target`'s text as a
   `Semantics` label (so a screen reader reads the string, same as it would
   for equivalent plain text — though a `ShapeSource` target has no text to

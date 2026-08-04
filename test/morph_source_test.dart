@@ -22,7 +22,11 @@ Contour _squareContour(double left, double top, double right, double bottom) {
   ];
   final ({WindingDirection winding, double signedArea}) w =
       computeWindingResult(commands);
-  return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
 }
 
 void main() {
@@ -44,7 +48,8 @@ void main() {
         TextSource(font: font, text: 'Hello'),
       );
       expect(
-        TextSource(font: font, text: 'Hello') == TextSource(font: font, text: 'World'),
+        TextSource(font: font, text: 'Hello') ==
+            TextSource(font: font, text: 'World'),
         isFalse,
       );
     });
@@ -52,6 +57,90 @@ void main() {
     test('semanticLabel exposes the source text for MorphingText\'s '
         'Semantics wrapper', () {
       expect(TextSource(font: font, text: 'Hello').semanticLabel, 'Hello');
+    });
+
+    test('two TextSources differing only in maxWidth are unequal, so a '
+        'maxWidth-only change is recognized as a real target change', () {
+      expect(
+        TextSource(font: font, text: 'Hello World', maxWidth: 100) ==
+            TextSource(font: font, text: 'Hello World', maxWidth: 200),
+        isFalse,
+      );
+      expect(
+        TextSource(font: font, text: 'Hello World', maxWidth: 100),
+        TextSource(font: font, text: 'Hello World', maxWidth: 100),
+      );
+    });
+
+    test('resolveElements splits on explicit \\n regardless of textAlign, '
+        'producing one flattened glyph per real character across every '
+        'line and none for the newline itself', () {
+      final TextSource source = TextSource(font: font, text: 'Hi\nWorld!');
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.center,
+      );
+      expect(elements, hasLength(8)); // "Hi" (2) + "World!" (6).
+      expect(
+        elements.map((GlyphPathResult g) => g.sourceText).join(),
+        'HiWorld!',
+      );
+    });
+
+    test('maxWidth word-wraps text with no explicit \\n the same way '
+        'TextLayout.layout does directly', () {
+      const String text = 'Hello World';
+      final double fullWidth = font
+          .generateGlyphPaths(text, fontSize: _fontSize)
+          .glyphs
+          .fold<double>(
+            0.0,
+            (double w, GlyphPathResult g) => g.positionX + g.advanceWidth > w
+                ? g.positionX + g.advanceWidth
+                : w,
+          );
+      final double maxWidth = fullWidth * 0.6;
+      final TextSource source = TextSource(
+        font: font,
+        text: text,
+        maxWidth: maxWidth,
+      );
+
+      final int expectedLineCount = TextLayout(
+        font,
+      ).layout(text, fontSize: _fontSize, maxWidth: maxWidth).lines.length;
+      expect(expectedLineCount, greaterThan(1));
+
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(
+        elements.map((GlyphPathResult g) => g.sourceText).join(),
+        text.replaceAll(' ', ''),
+        reason:
+            'the space TextLayout wraps on is consumed by the wrap '
+            'decision itself and never written to either resulting line, '
+            'unlike a space that stays within one line (which still gets '
+            'its own, empty-contour glyph entry same as always)',
+      );
+    });
+
+    test('referenceHeight overrides MorphSource\'s bare-fontSize default '
+        'with the real ascender/descender-based single-line height', () {
+      final double scale = _fontSize / font.unitsPerEm;
+      final double expected = (font.ascender - font.descender) * scale;
+      expect(
+        TextSource(font: font, text: 'Hi').referenceHeight(_fontSize),
+        closeTo(expected, 0.001),
+      );
+      expect(
+        expected,
+        isNot(_fontSize),
+        reason:
+            'sanity check that this font\'s metrics genuinely differ '
+            'from a bare fontSize, so the assertion above is meaningful',
+      );
     });
 
     test('TextMorph(font:from:to:) matches TextMorph.between with TextSource '
@@ -85,7 +174,10 @@ void main() {
         _squareContour(5, 5, 15, 25),
       ]);
 
-      final List<GlyphPathResult> elements = shape.resolveElements(_fontSize);
+      final List<GlyphPathResult> elements = shape.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
       expect(elements, hasLength(1));
       final ui.Path path = _pathOf(elements.single.contours);
       final ui.Rect bounds = path.getBounds();
@@ -106,13 +198,15 @@ void main() {
       // The shape only occupies the top half of a 100x100 declared box, so
       // fitting against the declared box should make it end up half the
       // height fontSize would otherwise produce.
-      final ShapeSource shape = ShapeSource(
-        <Contour>[_squareContour(0, 0, 100, 50)],
-        sourceBounds: const ui.Rect.fromLTRB(0, 0, 100, 100),
-      );
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(0, 0, 100, 50),
+      ], sourceBounds: const ui.Rect.fromLTRB(0, 0, 100, 100));
 
       final ui.Rect bounds = _pathOf(
-        shape.resolveElements(_fontSize).single.contours,
+        shape
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
       ).getBounds();
       expect(bounds.height, closeTo(_fontSize / 2, 0.001));
     });
@@ -124,15 +218,21 @@ void main() {
         winding: outer.winding, // deliberately wrong before flipY corrects it
         signedArea: 0,
       );
-      final ShapeSource shape = ShapeSource(
-        <Contour>[outer, holeReversed],
-        flipY: true,
-      );
+      final ShapeSource shape = ShapeSource(<Contour>[
+        outer,
+        holeReversed,
+      ], flipY: true);
 
       // Just verifying this resolves without throwing and produces two
       // contours — flipY's winding correction is exercised at the
       // TextMorph/PathMorph level in text_morph_test.dart.
-      expect(shape.resolveElements(_fontSize).single.contours, hasLength(2));
+      expect(
+        shape
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+        hasLength(2),
+      );
     });
 
     test('TextMorph.between morphs text into a shape and back without '
@@ -188,7 +288,7 @@ void main() {
       );
 
       final double fromWidth = shape
-          .resolveElements(_fontSize)
+          .resolveElements(_fontSize, textAlign: TextAlign.left)
           .single
           .advanceWidth;
       final double toWidth = aGlyph.advanceWidth;
@@ -222,6 +322,14 @@ void main() {
         _squareContour(-25, -25, 25, 25),
       ]);
       expect(shape.semanticLabel, isNull);
+    });
+
+    test('has no referenceHeight override, matching MorphSource\'s '
+        'bare-fontSize default exactly', () {
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(-25, -25, 25, 25),
+      ]);
+      expect(shape.referenceHeight(_fontSize), _fontSize);
     });
 
     test('a shape endpoint forces wholePath-style matching even when '

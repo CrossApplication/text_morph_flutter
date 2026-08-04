@@ -73,6 +73,16 @@ class CrossFadeGlyph {
 /// `GlyphAlignment.wholePath` regardless of [MorphOptions.alignment]: both
 /// sides flatten into a single contour pool and match as one [PathMorph].
 ///
+/// A multi-line [TextSource] (`\n`/`maxWidth`, see there) is invisible at
+/// this level: it bakes each line's vertical offset directly into its
+/// glyphs' `contours` before they ever reach [MorphSource.resolveElements]'s
+/// caller, so a glyph pairs, aligns, and staggers exactly like any other —
+/// including one that moves between lines across a transition, which is
+/// just an ordinary (x, y) position lerp, the same as a horizontal reflow
+/// already was before multi-line existed. [widthAt] and [heightAt] report
+/// the whole block's self-centered horizontal/vertical extent for
+/// [MorphingText] to place within its box.
+///
 /// ### Performance
 ///
 /// [pathAt]/[frameAt] run once per animation frame and, per slot beyond the
@@ -104,10 +114,14 @@ class TextMorph {
     required List<_Slot> slots,
     required double fromWidth,
     required double toWidth,
+    required double fromHeight,
+    required double toHeight,
     required double idlePulseAmount,
   }) : _slots = slots,
        _fromWidth = fromWidth,
        _toWidth = toWidth,
+       _fromHeight = fromHeight,
+       _toHeight = toHeight,
        _idlePulseAmount = idlePulseAmount;
 
   /// Builds a morph from [from] to [to], both rendered as [Font] text, at
@@ -127,6 +141,7 @@ class TextMorph {
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
     MorphCache? cache,
+    TextAlign textAlign = TextAlign.center,
   }) {
     return TextMorph.between(
       from: TextSource(font: font, text: from),
@@ -136,6 +151,7 @@ class TextMorph {
       stagger: stagger,
       options: options,
       cache: cache,
+      textAlign: textAlign,
     );
   }
 
@@ -167,6 +183,13 @@ class TextMorph {
   /// [MorphCache] existed. See [MorphCache] for when this is worth passing —
   /// content like a numeric ticker or a search-suggestion list that
   /// replays the same transitions repeatedly.
+  ///
+  /// [textAlign] is the inter-line alignment used when [from]/[to] resolve
+  /// to more than one line (see [TextSource]'s `\n`/`maxWidth`) — it has no
+  /// effect on single-line content, where every alignment already resolves
+  /// to the same result. Unlike [style]/[stagger], this applies to
+  /// [ShapeSource] too, though it's a no-op there since a shape has no
+  /// lines to align.
   factory TextMorph.between({
     required MorphSource from,
     required MorphSource to,
@@ -176,13 +199,18 @@ class TextMorph {
     double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
     MorphCache? cache,
+    TextAlign textAlign = TextAlign.center,
   }) {
     assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
     final double resolvedFromFontSize = fromFontSize ?? fontSize;
     final List<GlyphPathResult> fromGlyphs = from.resolveElements(
       resolvedFromFontSize,
+      textAlign: textAlign,
     );
-    final List<GlyphPathResult> toGlyphs = to.resolveElements(fontSize);
+    final List<GlyphPathResult> toGlyphs = to.resolveElements(
+      fontSize,
+      textAlign: textAlign,
+    );
 
     final int? fallback = options.lengthMismatchFallback;
     final MorphStyle effectiveStyle =
@@ -215,6 +243,7 @@ class TextMorph {
             to,
             resolvedFromFontSize,
             fontSize,
+            textAlign,
             cache,
           );
 
@@ -222,6 +251,8 @@ class TextMorph {
       slots: slots,
       fromWidth: _lineWidth(fromGlyphs),
       toWidth: _lineWidth(toGlyphs),
+      fromHeight: from.referenceHeight(resolvedFromFontSize),
+      toHeight: to.referenceHeight(fontSize),
       idlePulseAmount: options.idlePulseAmount,
     );
   }
@@ -278,6 +309,7 @@ class TextMorph {
     MorphSource to,
     double fromFontSize,
     double toFontSize,
+    TextAlign textAlign,
     MorphCache? cache,
   ) {
     final GlyphPathResult wholeFrom = _wholePath(_flattenGlyphs(fromGlyphs));
@@ -298,11 +330,16 @@ class TextMorph {
       selfWobbleSeed: options.selfWobbleSeed,
     );
     // Keyed by `from`/`to` themselves rather than their resolved contours:
-    // a `TextSource` compares by (font, text) — cheap value equality — and a
-    // `ShapeSource` compares by identity, which is exactly the "build once,
-    // reuse the instance" pattern its own doc comment already asks callers
-    // to follow, so reusing the same pair of `ShapeSource`s (e.g. toggling
-    // between two fixed icons) hits this cache for free.
+    // a `TextSource` compares by (font, text, maxWidth) — cheap value
+    // equality — and a `ShapeSource` compares by identity, which is exactly
+    // the "build once, reuse the instance" pattern its own doc comment
+    // already asks callers to follow, so reusing the same pair of
+    // `ShapeSource`s (e.g. toggling between two fixed icons) hits this
+    // cache for free. `textAlign` is included on top of that because a
+    // multi-line `TextSource`'s baked contours (see
+    // `TextSource.resolveElements`) actually depend on it — the same
+    // `from`/`to` pair laid out under two different alignments isn't the
+    // same [PathMorph].
     final PathMorph morph = cache == null
         ? buildMorph()
         : cache.getOrBuild((
@@ -310,6 +347,7 @@ class TextMorph {
             to,
             fromFontSize,
             toFontSize,
+            textAlign,
             options.holeAreaRatioThreshold,
             options.contourTimingOffset,
             options.useAreaCorrectedPop,
@@ -390,6 +428,8 @@ class TextMorph {
   final List<_Slot> _slots;
   final double _fromWidth;
   final double _toWidth;
+  final double _fromHeight;
+  final double _toHeight;
   final double _idlePulseAmount;
 
   // Caches [_localShapeUnionAt]'s "currently settled" union across frames —
@@ -405,6 +445,16 @@ class TextMorph {
   /// 0` regardless of alignment; this is what [MorphingText] reads to place
   /// that centered result within its box under a non-center [TextAlign].
   double widthAt(double t) => _lerp(_fromWidth, _toWidth, t);
+
+  /// The interpolated block height at `t` — `lerp(fromHeight, toHeight, t)`,
+  /// where `fromHeight`/`toHeight` come from `from`/`to`'s own
+  /// [MorphSource.referenceHeight] (for [TextSource], the real ascender/
+  /// descender/line-count-based height of however many lines it renders).
+  /// [pathAt]/[frameAt] always keep the first line's baseline at `y = 0`
+  /// (never re-centering vertically the way they self-center horizontally
+  /// around `x = 0`); this is what [MorphingText] reads to center that
+  /// content vertically within its box.
+  double heightAt(double t) => _lerp(_fromHeight, _toHeight, t);
 
   /// Returns the interpolated string outline at `t`, where `t = 0`
   /// reproduces `from` and `t = 1` reproduces `to`, both horizontally
@@ -688,11 +738,25 @@ class TextMorph {
       // individual glyph pairs — "8" -> "9" recurs across many ticks
       // regardless of which glyph slot it lands in — and this key lets
       // every one of them hit the same cached PathMorph.
+      //
+      // `bounds.minY` is included because a multi-line `TextSource` bakes
+      // each line's vertical offset directly into `contours` (see
+      // `TextSource.resolveElements`) rather than exposing it as a separate
+      // position field the way `positionX` already is — so, unlike X, two
+      // same-character glyphs sitting on different lines really do have
+      // different `contours`, and must not collide in this cache. `bounds`
+      // is shifted by that exact same offset, making its Y extent a cheap,
+      // already-computed stand-in for comparing the (expensive to compare)
+      // contours directly. A single-line source always bakes a zero shift,
+      // so this is a no-op there — identical keys, same cache hit rate as
+      // before multi-line support existed.
       final Object key = (
         fromFont,
         toFont,
         from.sourceText,
         to.sourceText,
+        from.bounds.minY,
+        to.bounds.minY,
         fromFontSize,
         toFontSize,
         options.holeAreaRatioThreshold,
@@ -889,10 +953,23 @@ class TextMorph {
     );
   }
 
+  // A real bounding-box width rather than "the last glyph's own right
+  // edge": that shortcut only worked because every glyph used to sit on one
+  // ascending-X line, where the last glyph was always the rightmost one.
+  // With multi-line `TextSource` content, `glyphs` is flattened across
+  // lines in document order (see `TextSource.resolveElements`), so the last
+  // glyph is simply the end of the *last* line — not necessarily the widest
+  // one.
   static double _lineWidth(List<GlyphPathResult> glyphs) {
-    return glyphs.isEmpty
-        ? 0.0
-        : glyphs.last.positionX + glyphs.last.advanceWidth;
+    if (glyphs.isEmpty) return 0.0;
+    double minX = double.infinity;
+    double maxX = double.negativeInfinity;
+    for (final GlyphPathResult glyph in glyphs) {
+      if (glyph.positionX < minX) minX = glyph.positionX;
+      final double right = glyph.positionX + glyph.advanceWidth;
+      if (right > maxX) maxX = right;
+    }
+    return maxX - minX;
   }
 
   static double _lerp(double a, double b, double t) => a + (b - a) * t;

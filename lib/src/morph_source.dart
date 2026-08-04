@@ -27,9 +27,25 @@ abstract class MorphSource {
   /// Resolves this source into positioned, glyph-like elements at
   /// [fontSize]'s reference scale.
   ///
+  /// [textAlign] is the (already `Directionality`-resolved) inter-line
+  /// alignment a multi-line source should lay its lines out with — see
+  /// [TextSource]. A source with no line concept of its own (e.g.
+  /// [ShapeSource]) ignores it.
+  ///
   /// Internal to `text_morph_flutter`'s morph-building pipeline — not meant
   /// to be called directly by library users.
-  List<GlyphPathResult> resolveElements(double fontSize);
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required TextAlign textAlign,
+  });
+
+  /// The reference vertical extent this source occupies at [fontSize] —
+  /// used by [TextMorph.heightAt] and [MorphingText] to center the morph
+  /// block vertically, the same way [TextMorph.widthAt] centers it
+  /// horizontally. Defaults to [fontSize] itself, matching how a single
+  /// (non-multi-line) source already renders — [TextSource] overrides this
+  /// to account for its real line count.
+  double referenceHeight(double fontSize) => fontSize;
 
   /// A human-readable description of this source for assistive
   /// technologies, used by [MorphingText] as its `Semantics.label` (see
@@ -43,13 +59,20 @@ abstract class MorphSource {
 
 /// A morph endpoint rendering [text] in [font].
 ///
-/// Implements value equality by [font] identity and [text] content, so
-/// [MorphingText] can tell whether `target` actually changed across a
-/// rebuild even when the caller constructs a fresh [TextSource] inline
-/// every `build()` (the common case) rather than storing one.
+/// [text] may contain explicit `\n` line breaks, which always split it into
+/// multiple lines; passing [maxWidth] additionally word-wraps each of those
+/// lines against it. Both are handled by [TextLayout] — see there for the
+/// exact wrapping rules (space-boundary wrapping, no character-level
+/// splitting). Without either, [text] renders as the single line it always
+/// did before multi-line support existed.
+///
+/// Implements value equality by [font] identity, [text] content, and
+/// [maxWidth], so [MorphingText] can tell whether `target` actually changed
+/// across a rebuild even when the caller constructs a fresh [TextSource]
+/// inline every `build()` (the common case) rather than storing one.
 class TextSource extends MorphSource {
   /// Creates a [TextSource] for [text] rendered in [font].
-  const TextSource({required this.font, required this.text});
+  const TextSource({required this.font, required this.text, this.maxWidth});
 
   /// The parsed font providing glyph outlines and metrics.
   final Font font;
@@ -57,9 +80,92 @@ class TextSource extends MorphSource {
   /// The string this source resolves to.
   final String text;
 
+  /// When non-null, word-wraps [text] against this width (in the same
+  /// scaled units as `fontSize`) in addition to any explicit `\n` line
+  /// breaks it already contains — see [TextLayout.layout]. `null` (the
+  /// default) applies no word-wrap.
+  final double? maxWidth;
+
   @override
-  List<GlyphPathResult> resolveElements(double fontSize) {
-    return font.generateGlyphPaths(text, fontSize: fontSize).glyphs;
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required TextAlign textAlign,
+  }) {
+    final TextLayoutResult layout = _layout(fontSize, alignment: textAlign);
+    final List<GlyphPathResult> elements = <GlyphPathResult>[];
+    for (final TextLineResult line in layout.lines) {
+      final double dy = -line.baselineY;
+      for (final GlyphPathResult glyph in line.glyphs) {
+        elements.add(
+          GlyphPathResult(
+            contours: <Contour>[
+              for (final Contour c in glyph.contours) _shiftedContour(c, dy),
+            ],
+            positionX: glyph.positionX + line.alignmentOffset,
+            advanceWidth: glyph.advanceWidth,
+            // A real (not zeroed) bounds, shifted by the same `dy` as
+            // `contours` above, matters beyond just being informational:
+            // `TextMorph`'s `MorphCache` key for shape-mode slots includes
+            // `bounds.minY` specifically so two same-character glyphs baked
+            // onto different lines (different `dy`) never collide in the
+            // cache under an identical `bounds.minY` of `0` — see
+            // `TextMorph._buildSlot.morphOf`.
+            bounds: _shiftedBounds(glyph.bounds, dy),
+            sourceText: glyph.sourceText,
+          ),
+        );
+      }
+    }
+    return elements;
+  }
+
+  @override
+  double referenceHeight(double fontSize) {
+    final int lineCount = _layout(fontSize).lines.length;
+    final double scale = fontSize / font.unitsPerEm;
+    final double ascender = font.ascender * scale;
+    final double descender = font.descender * scale;
+    final double lineHeight =
+        (font.ascender - font.descender + font.lineGap) * scale;
+    return ascender - descender + (lineCount - 1) * lineHeight;
+  }
+
+  // `alignment` doesn't affect line breaking/count (only each line's own
+  // `alignmentOffset`, applied afterward — see `TextLayout.layout`), so
+  // `referenceHeight` can safely omit it (its default) while `resolveElements`
+  // passes the real one through.
+  TextLayoutResult _layout(
+    double fontSize, {
+    TextAlign alignment = TextAlign.left,
+  }) {
+    return TextLayout(font).layout(
+      text,
+      fontSize: fontSize,
+      maxWidth: maxWidth,
+      alignment: alignment,
+    );
+  }
+
+  // Translating a closed contour doesn't change its signed area or winding
+  // direction, so those carry over unchanged — only the coordinates shift,
+  // mirroring `TextMorph._shiftedContour`/`ShapeSource._fitted`.
+  static Contour _shiftedContour(Contour contour, double dy) {
+    if (dy == 0) return contour;
+    return Contour(
+      commands: contour.commands.translate(0, dy),
+      winding: contour.winding,
+      signedArea: contour.signedArea,
+    );
+  }
+
+  static GlyphBounds _shiftedBounds(GlyphBounds bounds, double dy) {
+    if (dy == 0) return bounds;
+    return GlyphBounds(
+      bounds.minX,
+      bounds.minY + dy,
+      bounds.maxX,
+      bounds.maxY + dy,
+    );
   }
 
   @override
@@ -67,10 +173,13 @@ class TextSource extends MorphSource {
 
   @override
   bool operator ==(Object other) =>
-      other is TextSource && other.font == font && other.text == text;
+      other is TextSource &&
+      other.font == font &&
+      other.text == text &&
+      other.maxWidth == maxWidth;
 
   @override
-  int get hashCode => Object.hash(font, text);
+  int get hashCode => Object.hash(font, text, maxWidth);
 }
 
 /// A morph endpoint rendering a single arbitrary vector shape.
@@ -109,17 +218,24 @@ class TextSource extends MorphSource {
 /// [Font] is parsed once and reused rather than re-parsed every frame.
 class ShapeSource extends MorphSource {
   /// Creates a [ShapeSource] from already-built [contours].
-  ShapeSource(List<Contour> contours, {ui.Rect? sourceBounds, bool flipY = false})
-    : _contours = flipY
-          ? <Contour>[for (final Contour c in contours) c.flipY()]
-          : contours,
-      _sourceBounds = sourceBounds;
+  ShapeSource(
+    List<Contour> contours, {
+    ui.Rect? sourceBounds,
+    bool flipY = false,
+  }) : _contours = flipY
+           ? <Contour>[for (final Contour c in contours) c.flipY()]
+           : contours,
+       _sourceBounds = sourceBounds;
 
   final List<Contour> _contours;
   final ui.Rect? _sourceBounds;
 
   @override
-  List<GlyphPathResult> resolveElements(double fontSize) {
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required TextAlign textAlign,
+  }) {
+    // A single shape has no lines to align.
     final ui.Rect bounds = _sourceBounds ?? _boundsOf(_contours);
     if (bounds.height <= 0) {
       return <GlyphPathResult>[_glyphOf(_contours, bounds.width)];
@@ -164,7 +280,11 @@ class ShapeSource extends MorphSource {
         .scale(factor);
     final ({WindingDirection winding, double signedArea}) w =
         computeWindingResult(commands);
-    return Contour(commands: commands, winding: w.winding, signedArea: w.signedArea);
+    return Contour(
+      commands: commands,
+      winding: w.winding,
+      signedArea: w.signedArea,
+    );
   }
 
   static ui.Rect _boundsOf(List<Contour> contours) {
@@ -210,6 +330,8 @@ class ShapeSource extends MorphSource {
         }
       }
     }
-    return minX.isInfinite ? ui.Rect.zero : ui.Rect.fromLTRB(minX, minY, maxX, maxY);
+    return minX.isInfinite
+        ? ui.Rect.zero
+        : ui.Rect.fromLTRB(minX, minY, maxX, maxY);
   }
 }

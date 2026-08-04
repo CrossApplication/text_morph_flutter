@@ -57,12 +57,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   a query is edited back and forth). Pass one to `MorphingText.cache` or
   `TextMorph.between`'s new `cache` parameter; `null` (the default) never
   caches, matching prior behavior exactly.
-- `MorphingText.textAlign`, single-line horizontal alignment
+- `MorphingText.textAlign`, horizontal alignment
   (`left`/`right`/`center`/`start`/`end`/`justify`). `start`/`end` resolve
   against the ambient `Directionality`; `justify` falls back to `start`,
   matching how `Text` itself treats a single (i.e. last) line. Defaults to
   `TextAlign.center`, matching this widget's behavior before `textAlign`
   existed.
+- Multi-line text: `TextSource.text` may now contain explicit `\n` line
+  breaks, and a new `TextSource.maxWidth` additionally word-wraps against a
+  fixed width — both delegate to `glyph_path`'s existing `TextLayout`. Every
+  line flows through the exact same per-glyph alignment/stagger/settled-slot
+  caching pipeline as single-line text: a glyph moving between lines across
+  a transition (an explicit reflow, or a `maxWidth`/line-count change) is
+  just an ordinary position lerp, the same as a horizontal reflow already
+  was. `MorphingText.textAlign` now also controls inter-line alignment for
+  multi-line content, in addition to its existing whole-block box-placement
+  role. `TextMorph.heightAt` reports the current block height (mirroring
+  the existing `widthAt`) for vertical centering.
 
 ### Fixed
 
@@ -106,3 +117,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   until the transition's very end, so this doesn't help there.
 - Documented the per-frame cost of `PathMorph`/`TextMorph`'s path-boolean
   operations and the O(n²) cost of `_classifyHoles`/`findBestRotation`.
+- `MorphSource.resolveElements` now takes a required `textAlign` parameter,
+  and `MorphSource` gained a `referenceHeight` method (default: `fontSize`,
+  matching `ShapeSource`'s existing behavior unchanged) — a breaking change
+  to the extension point for anyone with a custom `MorphSource` subclass,
+  needed to support multi-line `TextSource` content (see "Added" above).
+- `TextMorph`'s internal line-width calculation is now a real bounding-box
+  computation instead of assuming glyphs sit on one ascending-X line, which
+  multi-line content no longer guarantees.

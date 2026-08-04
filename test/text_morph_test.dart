@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:glyph_path_flutter/glyph_path_flutter.dart';
 import 'package:text_morph_flutter/src/contour_ops.dart';
+import 'package:text_morph_flutter/src/morph_cache.dart';
 import 'package:text_morph_flutter/src/morph_options.dart';
 import 'package:text_morph_flutter/src/morph_source.dart';
 import 'package:text_morph_flutter/src/path_morph.dart';
@@ -23,8 +24,10 @@ class _SnapshotSource extends MorphSource {
   final double _t;
 
   @override
-  List<GlyphPathResult> resolveElements(double fontSize) =>
-      _morph.currentGlyphsAt(_t);
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required TextAlign textAlign,
+  }) => _morph.currentGlyphsAt(_t);
 }
 
 void main() {
@@ -647,6 +650,181 @@ void main() {
         seed0.pathAt(0.5).getBounds() == seed1.pathAt(0.5).getBounds(),
         isFalse,
       );
+    });
+
+    group('multi-line', () {
+      ui.Rect boundsOfGlyphs(List<GlyphPathResult> glyphs) {
+        ui.Path path = ui.Path();
+        for (final GlyphPathResult g in glyphs) {
+          if (g.contours.isEmpty) continue;
+          path = ui.Path.combine(
+            ui.PathOperation.union,
+            path,
+            pathForContours(g.contours).shift(ui.Offset(g.positionX, 0)),
+          );
+        }
+        return path.getBounds();
+      }
+
+      double lineHeightFor(double fontSize) {
+        final double scale = fontSize / font.unitsPerEm;
+        return (font.ascender - font.descender + font.lineGap) * scale;
+      }
+
+      test('explicit \\n bakes each line\'s vertical offset directly into its '
+          "glyphs' contours, so the second line's glyphs sit exactly one line "
+          'height below the first', () {
+        // The same text on both lines gives both lines bit-for-bit
+        // congruent ink shapes, so any bounds difference between them is
+        // purely the baked vertical offset — not incidental ink-shape
+        // variance between two different pieces of text.
+        final TextSource source = TextSource(font: font, text: 'Hi\nHi');
+        final List<GlyphPathResult> glyphs = source.resolveElements(
+          _fontSize,
+          textAlign: TextAlign.left,
+        );
+        expect(glyphs, hasLength(4)); // "Hi" (2) + "Hi" (2).
+
+        final ui.Rect line1 = boundsOfGlyphs(glyphs.sublist(0, 2));
+        final ui.Rect line2 = boundsOfGlyphs(glyphs.sublist(2));
+        final double lineHeight = lineHeightFor(_fontSize);
+
+        expect(line1.width, closeTo(line2.width, 0.001));
+        expect(line1.height, closeTo(line2.height, 0.001));
+        expect(
+          line1.top - line2.top,
+          closeTo(lineHeight, 0.001),
+          reason: 'line 2 must sit exactly one lineHeight below line 1',
+        );
+      });
+
+      test('referenceHeight grows by exactly one lineHeight per extra line, '
+          'and matches the single-line ascender-descender height for text '
+          'with no line breaks', () {
+        final TextSource oneLine = TextSource(font: font, text: 'Hi');
+        final TextSource twoLines = TextSource(font: font, text: 'Hi\nWorld');
+        final TextSource threeLines = TextSource(
+          font: font,
+          text: 'Hi\nWorld\nAgain',
+        );
+        final double scale = _fontSize / font.unitsPerEm;
+        final double singleLineHeight =
+            (font.ascender - font.descender) * scale;
+        final double lineHeight = lineHeightFor(_fontSize);
+
+        expect(
+          oneLine.referenceHeight(_fontSize),
+          closeTo(singleLineHeight, 0.001),
+        );
+        expect(
+          twoLines.referenceHeight(_fontSize),
+          closeTo(singleLineHeight + lineHeight, 0.001),
+        );
+        expect(
+          threeLines.referenceHeight(_fontSize),
+          closeTo(singleLineHeight + 2 * lineHeight, 0.001),
+        );
+      });
+
+      test(
+        'maxWidth word-wraps onto additional lines, increasing referenceHeight '
+        'past the unwrapped single-line value',
+        () {
+          final TextSource unwrapped = TextSource(
+            font: font,
+            text: 'Hello World',
+          );
+          final double fullWidth = unwrapped
+              .resolveElements(_fontSize, textAlign: TextAlign.left)
+              .fold<double>(
+                0.0,
+                (double w, GlyphPathResult g) =>
+                    g.positionX + g.advanceWidth > w
+                    ? g.positionX + g.advanceWidth
+                    : w,
+              );
+          final TextSource wrapped = TextSource(
+            font: font,
+            text: 'Hello World',
+            maxWidth: fullWidth * 0.6,
+          );
+
+          expect(
+            wrapped.referenceHeight(_fontSize),
+            greaterThan(unwrapped.referenceHeight(_fontSize)),
+          );
+        },
+      );
+
+      test('a transition whose line count changes (1 line -> 2 lines) never '
+          'throws and animates through non-degenerate intermediate shapes, '
+          'sampled out of order the same way the settled-union cache '
+          'regression tests above do', () {
+        final TextMorph morph = TextMorph.between(
+          from: TextSource(font: font, text: 'Hi'),
+          to: TextSource(font: font, text: 'Hello\nWorld'),
+          fontSize: _fontSize,
+          stagger: 0.8,
+        );
+
+        for (final double t in <double>[1, 0, 0.5, 1, 0.2, 0, 0.8, 1]) {
+          expect(morph.pathAt(t).getBounds().isEmpty, isFalse);
+          expect(morph.heightAt(t), greaterThan(0));
+        }
+        expect(
+          morph.heightAt(1),
+          greaterThan(morph.heightAt(0)),
+          reason:
+              'the 2-line "to" must report a taller block than the '
+              '1-line "from"',
+        );
+      });
+
+      test('MorphCache never confuses the same slot-index glyph pair baked '
+          'onto different lines across separate TextMorph builds that share '
+          'one cache (regression: the per-glyph cache key used to be blind '
+          'to a multi-line TextSource baking each line\'s vertical offset '
+          'directly into contours, since sourceText/font/fontSize/options and '
+          'the slot-index-derived wobble seed are all identical here)', () {
+        final MorphCache cache = MorphCache();
+        // Warms the slot-0 cache entry for "A" -> "B" baked onto line 1
+        // (Y = 0).
+        TextMorph(
+          font: font,
+          from: 'A',
+          to: 'B',
+          fontSize: _fontSize,
+          cache: cache,
+        );
+
+        // A leading blank line means "A"/"B" are still the only —
+        // therefore slot-index-0 — glyph, but now baked onto line 2
+        // (Y = -lineHeight) instead of line 1. Without a cache, this must
+        // render at the correct (shifted) height regardless of what the
+        // unrelated single-line build above already warmed the cache
+        // with.
+        final TextMorph cached = TextMorph(
+          font: font,
+          from: '\nA',
+          to: '\nB',
+          fontSize: _fontSize,
+          cache: cache,
+        );
+        final TextMorph uncached = TextMorph(
+          font: font,
+          from: '\nA',
+          to: '\nB',
+          fontSize: _fontSize,
+        );
+
+        for (final double t in <double>[0, 0.2, 0.5, 0.8, 1]) {
+          expect(
+            cached.pathAt(t).getBounds(),
+            uncached.pathAt(t).getBounds(),
+            reason: 'at t=$t the cached morph must match the uncached one',
+          );
+        }
+      });
     });
 
     group('currentGlyphsAt', () {
