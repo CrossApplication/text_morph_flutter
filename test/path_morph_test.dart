@@ -682,7 +682,7 @@ void main() {
 
     test('selfWobbleDetour subdivides low-vertex contours so the wobble '
         'samples smoothly instead of aliasing into a jagged polygon '
-        '(regression, ARCHITECTURE_REVIEW.md #8)', () {
+        '(regression)', () {
       final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
       final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
 
@@ -705,8 +705,7 @@ void main() {
     });
 
     test('pairs contours by centroid/area proximity, not area rank, when '
-        'rank and position disagree (regression, ARCHITECTURE_REVIEW.md '
-        '#7)', () {
+        'rank and position disagree (regression)', () {
       // Two "letters" near x=0 and x=100. Areas are deliberately swapped
       // relative to position: the x=0 pair's areas (100 -> 90) rank
       // opposite to the x=100 pair's (90 -> 100). Pairing by area rank
@@ -820,9 +819,7 @@ void main() {
         // it, `matchSegmentCount` would subdivide the other side up to this
         // count and `findBestRotation` would then search over it, both
         // O(n²) in a count this library never chose.
-        final List<Contour> from = <Contour>[
-          manySidedPolygon(20000, 10, 0, 0),
-        ];
+        final List<Contour> from = <Contour>[manySidedPolygon(20000, 10, 0, 0)];
         final List<Contour> to = <Contour>[_squareContour(0, 0, 12, 12)];
 
         final PathMorph morph = PathMorph(from: from, to: to);

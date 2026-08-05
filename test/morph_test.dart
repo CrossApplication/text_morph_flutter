@@ -146,8 +146,7 @@ void main() {
   group('Morph', () {
     testWidgets(
       'a fontSize-only change (no target change) updates the displayed '
-      'geometry instead of staying frozen at the old size (regression: '
-      'see ARCHITECTURE_REVIEW.md #1)',
+      'geometry instead of staying frozen at the old size (regression)',
       (WidgetTester tester) async {
         final TextSource target = TextSource(font: font, text: 'A');
         await tester.pumpWidget(buildApp(target: target, fontSize: 50));
@@ -313,8 +312,7 @@ void main() {
 
     testWidgets(
       'retargeting mid-animation continues from the actual on-screen shape '
-      'instead of snapping to the previous target (regression: see '
-      'ARCHITECTURE_REVIEW.md #2)',
+      'instead of snapping to the previous target (regression)',
       (WidgetTester tester) async {
         const Duration duration = Duration(milliseconds: 1000);
         await tester.pumpWidget(
@@ -390,9 +388,10 @@ void main() {
 
     testWidgets('an options change that lands mid-animation (target unchanged) '
         'continues smoothly instead of snapping straight to the destination '
-        'shape (regression: MorphOptions has no value equality, so a freshly '
-        'built, non-const instance always compares unequal — see '
-        'ARCHITECTURE_REVIEW.md #6)', (WidgetTester tester) async {
+        'shape (regression: MorphOptions had no value equality, so a freshly '
+        'built, non-const instance always compared unequal)', (
+      WidgetTester tester,
+    ) async {
       // Single characters on both sides, like the retarget test above —
       // this keeps GlyphAlignment.diff's pairing decision trivial (one
       // slot, no insert/delete degenerate points), so a bounds
@@ -460,8 +459,7 @@ void main() {
 
     testWidgets(
       'exposes target text as a Semantics label, since CustomPaint alone '
-      'gives assistive technologies nothing to read (regression: see '
-      'ARCHITECTURE_REVIEW.md accessibility note)',
+      'gives assistive technologies nothing to read (regression)',
       (WidgetTester tester) async {
         final SemanticsHandle handle = tester.ensureSemantics();
         await tester.pumpWidget(

@@ -125,7 +125,6 @@ CubicContour cubicContourFromContour(Contour contour) {
     }
   }
 
-  // Materialize the implicit closing edge that ClosePath draws.
   if ((current - start).distanceSquared > 1e-9) {
     segments.add(CubicSegment(current, start, start));
   }

@@ -50,12 +50,11 @@ abstract class MorphSource {
   double referenceHeight(double fontSize) => fontSize;
 
   /// A human-readable description of this source for assistive
-  /// technologies, used by [Morph] as its `Semantics.label` (see
-  /// ARCHITECTURE_REVIEW.md's accessibility note — [Morph] paints
-  /// pure vector geometry with no text run for a screen reader to pick up
-  /// on its own). `null` when a source has no natural text description —
-  /// e.g. a [ShapeSource], which is an arbitrary vector shape rather than a
-  /// piece of text.
+  /// technologies, used by [Morph] as its `Semantics.label` — [Morph]
+  /// paints pure vector geometry with no text run for a screen reader to
+  /// pick up on its own, so this is what fills that gap. `null` when a
+  /// source has no natural text description — e.g. a [ShapeSource], which
+  /// is an arbitrary vector shape rather than a piece of text.
   String? get semanticLabel => null;
 }
 

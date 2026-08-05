@@ -738,7 +738,7 @@ class PathMorph {
   /// similar-area letters (e.g. round lowercase letters) has many
   /// area-rank ties; pairing strictly by rank can pick a distant,
   /// dissimilar contour over a much closer/more similar one that merely
-  /// has a slightly different area rank (see ARCHITECTURE_REVIEW.md #7).
+  /// has a slightly different area rank.
   ///
   /// Greedy nearest-neighbor: repeatedly pairs off the single cheapest
   /// remaining (from, to) candidate until one side runs out. Not globally
@@ -954,11 +954,10 @@ class PathMorph {
     return 1 - (intersection / union);
   }
 
-  // Minimum vertex density for the self-wobble detour's sampled sine wave
-  // — see ARCHITECTURE_REVIEW.md #8. `_maxWobbleLobes` matches
-  // `_buildDetour`'s `2 + wobbleRandom.nextInt(4)` draw (2..5);
-  // `_wobbleSamplesPerLobe` comfortably clears the sampling theorem's
-  // 2-samples-per-cycle floor for a visibly smooth wave.
+  // Minimum vertex density for the self-wobble detour's sampled sine wave.
+  // `_maxWobbleLobes` matches `_buildDetour`'s `2 + wobbleRandom.nextInt(4)`
+  // draw (2..5); `_wobbleSamplesPerLobe` comfortably clears the sampling
+  // theorem's 2-samples-per-cycle floor for a visibly smooth wave.
   static const int _maxWobbleLobes = 5;
   static const int _wobbleSamplesPerLobe = 8;
   static const int _minWobbleSegments = _maxWobbleLobes * _wobbleSamplesPerLobe;
@@ -970,7 +969,7 @@ class PathMorph {
   /// 4-vertex placeholder square, or a plain sans-serif glyph with few
   /// on-curve points) aliases the wobble into a jagged, possibly
   /// self-intersecting polygon instead of the smooth bulge/pinch the
-  /// non-affine detour is meant to trace (see ARCHITECTURE_REVIEW.md #8).
+  /// non-affine detour is meant to trace.
   static (CubicContour, CubicContour) _densifyForWobble(
     CubicContour alignedA,
     CubicContour alignedB,

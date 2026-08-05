@@ -342,9 +342,9 @@ class TextMorph {
       selfWobbleSeed: options.selfWobbleSeed,
     );
     // Keyed by `from`/`to` themselves rather than their resolved contours:
-    // a `TextSource` compares by (font, text, maxWidth) — cheap value
-    // equality — and a `ShapeSource` compares by identity, which is exactly
-    // the "build once, reuse the instance" pattern its own doc comment
+    // a `TextSource` compares by (font, text, maxWidth, rtlScript) — cheap
+    // value equality — and a `ShapeSource` compares by identity, which is
+    // exactly the "build once, reuse the instance" pattern its own doc comment
     // already asks callers to follow, so reusing the same pair of
     // `ShapeSource`s (e.g. toggling between two fixed icons) hits this
     // cache for free. `textAlign` is included on top of that because a

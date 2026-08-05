@@ -601,12 +601,12 @@ void main() {
 
       // Endpoints trace the same curve either way, but `withDetour`'s
       // contours are subdivided to a much finer vertex density first (so
-      // the wobble's sine wave samples smoothly — see
-      // ARCHITECTURE_REVIEW.md #8), which shrinks Skia's control-point-based
-      // `getBounds()` box very slightly for genuinely curved glyphs like
-      // these (unlike a straight-edged shape, where subdivision leaves every
-      // extremum exactly where it was) — so "unaffected by the detour" is
-      // checked as "close to", not bit-identical.
+      // the wobble's sine wave samples smoothly), which shrinks Skia's
+      // control-point-based `getBounds()` box very slightly for genuinely
+      // curved glyphs like these (unlike a straight-edged shape, where
+      // subdivision leaves every extremum exactly where it was) — so
+      // "unaffected by the detour" is checked as "close to", not
+      // bit-identical.
       const double epsilon = 0.5;
       final ui.Rect withDetourStart = withDetour.pathAt(0).getBounds();
       final ui.Rect plainDiffStart = plainDiff.pathAt(0).getBounds();

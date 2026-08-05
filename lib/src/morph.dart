@@ -332,7 +332,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // scale) just as much as target/style/stagger/options do, but weren't
     // originally compared here at all — so changing only the font size left
     // the displayed shape frozen at the old size until the next real
-    // transition. See ARCHITECTURE_REVIEW.md #1.
+    // transition.
     final bool metricsChanged =
         resolvedFontSize != _morphFontSize || widget.font != oldWidget.font;
     // `textAlign` used to be a pure paint-time concern (see
@@ -375,8 +375,8 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   /// Shared by [didUpdateWidget] and [didChangeDependencies]: rebuilds
   /// [_morph] against [resolvedFontSize] and [widget.target], continuing
   /// from an in-progress transition's actual on-screen shape rather than
-  /// snapping — see ARCHITECTURE_REVIEW.md #2 — and starts a fresh
-  /// animation only when there's a real transition to play.
+  /// snapping (see [_InterpolatedSnapshot]) and starts a fresh animation
+  /// only when there's a real transition to play.
   void _rebuildFor({
     required double resolvedFontSize,
     required gp.TextAlign resolvedLineAlign,
