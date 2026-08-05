@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
@@ -790,6 +791,159 @@ void main() {
         expect(capturedT, isNotNull);
       },
     );
+
+    group('ShapeSource target', () {
+      testWidgets(
+        'a ShapeSource target with no semanticLabel exposes no Semantics '
+        'label, since an arbitrary shape has no natural text description',
+        (WidgetTester tester) async {
+          final SemanticsHandle handle = tester.ensureSemantics();
+          final ShapeSource shape = ShapeSource.fromPath(
+            ui.Path()..addRect(const ui.Rect.fromLTWH(0, 0, 10, 10)),
+          );
+          await tester.pumpWidget(buildApp(target: shape));
+          await tester.pump();
+
+          final SemanticsNode node = tester.getSemantics(
+            find.byType(MorphingText),
+          );
+          expect(node.label, isEmpty);
+
+          handle.dispose();
+        },
+      );
+
+      testWidgets(
+        'a ShapeSource target with an explicit semanticLabel exposes it as '
+        'the Semantics label, the same way TextSource exposes its text',
+        (WidgetTester tester) async {
+          final SemanticsHandle handle = tester.ensureSemantics();
+          final ShapeSource shape = ShapeSource.fromPath(
+            ui.Path()..addRect(const ui.Rect.fromLTWH(0, 0, 10, 10)),
+            semanticLabel: 'checkmark icon',
+          );
+          await tester.pumpWidget(buildApp(target: shape));
+          await tester.pump();
+
+          expect(find.bySemanticsLabel('checkmark icon'), findsOneWidget);
+          handle.dispose();
+        },
+      );
+
+      testWidgets(
+        'target can switch between TextSource and ShapeSource freely, '
+        'morphing text into a shape and back the same way a text-to-text '
+        'change does',
+        (WidgetTester tester) async {
+          const Duration duration = Duration(milliseconds: 400);
+          final SemanticsHandle handle = tester.ensureSemantics();
+          final ShapeSource shape = ShapeSource.fromPath(
+            ui.Path()..addOval(const ui.Rect.fromLTWH(0, 0, 40, 40)),
+            semanticLabel: 'circle icon',
+          );
+
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'Hi'),
+              duration: duration,
+            ),
+          );
+          await tester.pump();
+          expect(find.bySemanticsLabel('Hi'), findsOneWidget);
+
+          await tester.pumpWidget(buildApp(target: shape, duration: duration));
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          expect(
+            currentFrame(tester).t,
+            0.0,
+            reason: 'a real target change starts a fresh transition',
+          );
+          expect(find.bySemanticsLabel('circle icon'), findsOneWidget);
+
+          await tester.pump(duration);
+          expect(tester.takeException(), isNull);
+          expect(currentBounds(tester).isEmpty, isFalse);
+
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'Hi'),
+              duration: duration,
+            ),
+          );
+          await tester.pump(duration);
+          expect(tester.takeException(), isNull);
+          expect(find.bySemanticsLabel('Hi'), findsOneWidget);
+
+          handle.dispose();
+        },
+      );
+    });
+
+    testWidgets('interrupting a stroke transition continues from its current '
+        'interpolated stroke color/width rather than snapping back to the '
+        'original "from"', (WidgetTester tester) async {
+      final TextSource target = TextSource(font: font, text: 'A');
+      const Color firstStroke = Color(0xFF000000);
+      const Color secondStroke = Color(0xFFFFFFFF);
+      const Color thirdStroke = Color(0xFF00FF00);
+
+      await tester.pumpWidget(
+        buildApp(target: target, strokeColor: firstStroke, strokeWidth: 1.0),
+      );
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildApp(target: target, strokeColor: secondStroke, strokeWidth: 5.0),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final Color midStrokeColor = Color.lerp(firstStroke, secondStroke, 0.5)!;
+      const double midStrokeWidth = 1.0 + (5.0 - 1.0) * 0.5;
+      final _Frame midFrame = currentFrame(tester);
+      expect(
+        Color.lerp(
+          midFrame.fromStrokeColor,
+          midFrame.toStrokeColor,
+          midFrame.t,
+        ),
+        midStrokeColor,
+      );
+      expect(
+        midFrame.fromStrokeWidth +
+            (midFrame.toStrokeWidth - midFrame.fromStrokeWidth) * midFrame.t,
+        closeTo(midStrokeWidth, 0.01),
+      );
+
+      await tester.pumpWidget(
+        buildApp(target: target, strokeColor: thirdStroke, strokeWidth: 9.0),
+      );
+      await tester.pump();
+      final _Frame frame = currentFrame(tester);
+      expect(
+        frame.t,
+        0.0,
+        reason: 'a new stroke change should restart the timeline',
+      );
+      expect(frame.toStrokeColor, thirdStroke);
+      expect(frame.toStrokeWidth, 9.0);
+      expect(
+        frame.fromStrokeColor!.r,
+        closeTo(midStrokeColor.r, 0.01),
+        reason:
+            'should continue from the stroke color actually on screen, not '
+            'snap back to $firstStroke',
+      );
+      expect(frame.fromStrokeColor!.g, closeTo(midStrokeColor.g, 0.01));
+      expect(frame.fromStrokeColor!.b, closeTo(midStrokeColor.b, 0.01));
+      expect(
+        frame.fromStrokeWidth,
+        closeTo(midStrokeWidth, 0.01),
+        reason:
+            'should continue from the stroke width actually on screen, not '
+            'snap back to 1.0',
+      );
+    });
 
     group('textAlign', () {
       testWidgets('defaults to center, matching pre-textAlign behavior', (
