@@ -93,6 +93,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A `target` change paired with a `fontSize` change now animates the size
   alongside the shape morph instead of snapping `from` to the new size the
   instant the transition starts, which made the size change invisible.
+- `ShapeSource`'s `flipY: true` path (used by default in `ShapeSource.fromPath`)
+  now flips `sourceBounds` right alongside the contours. Previously only the
+  contours were flipped while `sourceBounds` stayed in the original,
+  un-flipped coordinate space — harmless for a `sourceBounds` box that
+  happens to be symmetric about `y = 0`, but for any other box (the common
+  case: a `dart:ui` `Path` drawn with normal positive coordinates, or an SVG
+  viewBox) `resolveElements` fit the flipped contours against a mismatched
+  reference box, shifting the whole shape well outside the intended
+  `y = [0, fontSize]` baseline-resting range instead of merely reflecting it.
 - `ShapeSource.fromPath`, a named constructor that samples an arbitrary
   `dart:ui` `Path` (hand-drawn, sampled from an icon, built via
   `Path.combine`, ...) into contours instead of requiring the caller to
@@ -100,6 +109,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   commands it was built from, so this walks each sub-path's
   `PathMetric` at `sampleSpacing`-apart arc-length steps and connects the
   samples into a polyline, trading fidelity for vertex count.
+- `PathMorph` no longer silently renders a letterform's counter (e.g. a
+  digit's "0") filled in instead of as a hole under
+  `GlyphAlignment.wholePath` for a string with several solid and hole
+  contours pooled together (observed for strings like "Pay $105.99" at
+  certain font sizes). `ui.Path.combine(PathOperation.difference, ...)`
+  grows fragile as operand complexity (subpath count) rises; composing
+  every pooled solid and hole contour into one difference call could hit
+  that precision cliff and leave one hole un-cut, with no exception raised
+  to signal it. Each solid contour's holes are now subtracted in a
+  separately-scoped `difference` call, only against the hole contours whose
+  bounds actually overlap it.
+- Fixed a second issue found while fixing the one above: a tiny solid
+  contour (e.g. a "."'s dot) could vanish entirely when joined against a
+  much larger accumulated path — `Path.combine(PathOperation.union, ...)`
+  turned out to have the same precision fragility as `difference` above
+  when operands differ hugely in scale. Per-solid pieces are now joined via
+  `Path.addPath` whenever their bounds don't overlap anything already
+  placed (provably safe, and immune to that fragility), falling back to a
+  real `PathOperation.union` only when two pieces' bounds genuinely
+  overlap.
 
 ### Changed
 

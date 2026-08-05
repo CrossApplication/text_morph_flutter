@@ -380,6 +380,37 @@ void main() {
       expect(bounds.top, closeTo(0, 0.5));
     });
 
+    test('ShapeSource.fromPath fits correctly under the default flipY: true '
+        'for a Path whose bounds are not symmetric about y = 0 (regression: '
+        'sourceBounds must be flipped alongside contours, or the fitted '
+        'shape lands well outside y = [0, fontSize] instead of resting on '
+        'the baseline)', () {
+      // Deliberately not centered on y = 0 — this is what let the bug slip
+      // past the sibling flipY: false test above and the implicit/explicit
+      // comparison below, both of which only ever exercised symmetric or
+      // width/height-only comparisons.
+      final ui.Path uiPath = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(5, 5, 15, 25));
+
+      final ShapeSource shape = ShapeSource.fromPath(uiPath, sampleSpacing: 1);
+      final ui.Rect bounds = _pathOf(
+        shape
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+      ).getBounds();
+
+      // Same 10x20 rect as the flipY: false test above, so the fit result
+      // should be identical: height == fontSize, left/top resting at 0 —
+      // flipping Y and then fitting against a correctly-flipped
+      // sourceBounds should reproduce the same on-screen placement as never
+      // flipping at all, not shift the whole shape off the baseline.
+      expect(bounds.height, closeTo(_fontSize, 0.5));
+      expect(bounds.width, closeTo(_fontSize / 2, 0.5));
+      expect(bounds.left, closeTo(0, 0.5));
+      expect(bounds.top, closeTo(0, 0.5));
+    });
+
     test('ShapeSource.fromPath defaults sourceBounds to the Path\'s own '
         'getBounds(), matching what passing it explicitly produces', () {
       final ui.Path uiPath = ui.Path()

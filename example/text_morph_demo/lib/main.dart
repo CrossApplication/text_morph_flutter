@@ -5,6 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
+import 'app_logo_demo.dart';
+import 'button_state_demo.dart';
+import 'icon_morph_demo.dart';
+import 'onboarding_demo.dart';
+import 'quote_carousel_demo.dart';
 import 'search_suggestion_demo.dart';
 import 'ticker_demo.dart';
 
@@ -290,6 +295,27 @@ class _DemoPageState extends State<DemoPage> {
         title: const Text('text_morph_flutter Demo'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.view_carousel),
+            tooltip: 'Onboarding walkthrough demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const OnboardingDemoPage()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.auto_fix_high),
+            tooltip: 'Icon / complex-path morph demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const IconMorphDemoPage()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.touch_app),
+            tooltip: 'Send button state demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const ButtonStateDemoPage()),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.speed),
             tooltip: 'Dashboard ticker demo (MorphCache)',
             onPressed: () => Navigator.of(context).push(
@@ -301,6 +327,20 @@ class _DemoPageState extends State<DemoPage> {
             tooltip: 'Search suggestion demo (MorphCache)',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const SearchSuggestionDemoPage()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.format_quote),
+            tooltip: 'Quote carousel demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const QuoteCarouselDemoPage()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.auto_awesome),
+            tooltip: 'App logo reveal demo',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const AppLogoDemoPage()),
             ),
           ),
         ],

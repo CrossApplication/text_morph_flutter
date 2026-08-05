@@ -1,8 +1,11 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart';
+import 'package:text_morph_flutter/src/contour_ops.dart';
 import 'package:text_morph_flutter/src/path_morph.dart';
 
 Contour _squareContour(double left, double top, double right, double bottom) {
@@ -63,6 +66,15 @@ Contour _holeSquareContour(
 }
 
 void main() {
+  late Font font;
+
+  setUpAll(() {
+    final Uint8List bytes = File(
+      'test/fixtures/NotoSans-Regular.ttf',
+    ).readAsBytesSync();
+    font = Font.parse(bytes);
+  });
+
   group('PathMorph', () {
     test('reproduces the from/to shapes exactly at t=0 and t=1', () {
       final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
@@ -167,6 +179,111 @@ void main() {
         reason: 'inside the hole — must not be filled',
       );
     });
+
+    test(
+      'composites every hole correctly in a large pooled solid/hole set, '
+      'not just most of them (regression: a "0" rendered filled under '
+      'GlyphAlignment.wholePath for "Pay \$105.99")',
+      () {
+        // Reproduces `TextMorph._buildWholePathSlots`' flattening: every
+        // glyph's contours pooled together with its own `positionX` baked
+        // in as an absolute coordinate shift, exactly as a shape -> text
+        // transition under `GlyphAlignment.wholePath` builds its "to" side.
+        // A pool this size (~10 solid letterforms against ~7 counters) is
+        // what tipped `ui.Path.combine(PathOperation.difference, ...)` into
+        // silently leaving a hole un-cut before `_solidsMinusHoles` scoped
+        // each difference to a single solid contour.
+        const double fontSize = 22;
+        final List<GlyphPathResult> toGlyphs = font
+            .generateGlyphPaths('Pay \$105.99', fontSize: fontSize)
+            .glyphs;
+        final GlyphPathResult zeroGlyph = toGlyphs.firstWhere(
+          (GlyphPathResult g) => g.sourceText == '0',
+        );
+        final List<Contour> zeroSorted = List<Contour>.of(zeroGlyph.contours)
+          ..sort(
+            (Contour x, Contour y) =>
+                y.signedArea.abs().compareTo(x.signedArea.abs()),
+          );
+        final Contour zeroHole = zeroSorted.firstWhere(
+          (Contour c) => c.winding != zeroSorted.first.winding,
+        );
+        final ui.Offset zeroHoleCenter =
+            centroidOf(cubicContourFromContour(zeroHole)) +
+            ui.Offset(zeroGlyph.positionX, 0);
+
+        final List<Contour> flattenedTo = <Contour>[
+          for (final GlyphPathResult glyph in toGlyphs)
+            for (final Contour c in glyph.contours)
+              Contour(
+                commands: c.commands.translate(glyph.positionX),
+                winding: c.winding,
+                signedArea: c.signedArea,
+              ),
+        ];
+
+        final PathMorph morph = PathMorph(
+          from: <Contour>[_squareContour(0, 0, 100, 100)],
+          to: flattenedTo,
+        );
+
+        expect(
+          morph.pathAt(1).contains(zeroHoleCenter),
+          isFalse,
+          reason:
+              "the '0' counter must remain a hole, not a filled region, "
+              'even when pooled with every other solid/hole contour in the '
+              'string',
+        );
+      },
+    );
+
+    test(
+      'a tiny solid contour survives being joined into a much larger '
+      'accumulated pool, instead of vanishing (regression: "." disappeared '
+      'from "Pay \$105.99" under GlyphAlignment.wholePath)',
+      () {
+        // `_solidsMinusHoles` joins each solid's already hole-cut piece into
+        // the accumulated result one at a time. A period is a tiny,
+        // hole-free dot with nothing overlapping it, so it should always
+        // survive regardless of how large the rest of the accumulated pool
+        // has grown — `Path.combine(union, ...)` itself turned out to be
+        // capable of silently dropping a tiny operand joined against a much
+        // larger one, the same precision fragility `difference` had.
+        const double fontSize = 22;
+        final List<GlyphPathResult> toGlyphs = font
+            .generateGlyphPaths('Pay \$105.99', fontSize: fontSize)
+            .glyphs;
+        final GlyphPathResult periodGlyph = toGlyphs.firstWhere(
+          (GlyphPathResult g) => g.sourceText == '.',
+        );
+        final Contour periodContour = periodGlyph.contours.single;
+        final ui.Offset periodCenter =
+            centroidOf(cubicContourFromContour(periodContour)) +
+            ui.Offset(periodGlyph.positionX, 0);
+
+        final List<Contour> flattenedTo = <Contour>[
+          for (final GlyphPathResult glyph in toGlyphs)
+            for (final Contour c in glyph.contours)
+              Contour(
+                commands: c.commands.translate(glyph.positionX),
+                winding: c.winding,
+                signedArea: c.signedArea,
+              ),
+        ];
+
+        final PathMorph morph = PathMorph(
+          from: <Contour>[periodContour],
+          to: flattenedTo,
+        );
+
+        expect(
+          morph.pathAt(1).contains(periodCenter),
+          isTrue,
+          reason: 'the period must render, not vanish',
+        );
+      },
+    );
 
     test('useAreaCorrectedPop makes a shrinking contour\'s visible area '
         'change roughly linearly with t, instead of quadratically', () {

@@ -194,14 +194,86 @@ class PathMorph {
   /// Composites [solidContours] and [holeContours] via true geometric
   /// subtraction — see [pathAt] for why this, and not one nonzero-fill path
   /// built from every contour together, is required for correctness.
+  ///
+  /// Scopes each difference to a single solid contour against only the hole
+  /// contours whose bounds actually overlap it, instead of one
+  /// `PathOperation.difference` call across every solid and hole contour in
+  /// the pool at once. `Path.combine(difference, ...)` grows fragile as
+  /// operand complexity (subpath count) rises: under
+  /// `GlyphAlignment.wholePath`, a string with several solid and hole
+  /// contours pooled together (e.g. "Pay $105.99", ~10 solid letterforms
+  /// against ~7 counters) could hit a Skia path-op precision cliff and
+  /// silently return one hole (observed: a "0"'s counter, in ~6% of
+  /// (string, font size) combinations tried) un-cut — rendering it filled
+  /// solid instead of a ring, with no exception raised to signal it.
+  /// Per-solid scoping keeps every difference call's operand count small
+  /// (typically one solid against 0-2 holes), well clear of that cliff,
+  /// while staying region-identical to the pooled version — a hole whose
+  /// bounds miss a solid's couldn't have cut anything from it either way.
+  ///
+  /// The per-solid results are then joined with `Path.addPath` whenever a
+  /// piece's bounds don't overlap any piece already placed — provably safe,
+  /// since disjoint pieces have no winding ambiguity for `addPath` to get
+  /// wrong (unlike splicing an *overlapping* difference-resolved path via
+  /// `addPath`, which risks losing its hole — see `TextMorph._unionInto`'s
+  /// doc). This isn't just an optimization: `Path.combine(union, ...)`
+  /// itself turned out to have the same precision fragility as `difference`
+  /// above when one operand is tiny relative to the other — repeatedly
+  /// unioning a small solid (e.g. "."'s dot) into an already-large
+  /// accumulated path could silently drop the small one entirely. Falling
+  /// back to a real union only for pieces that do overlap something already
+  /// placed (rare — e.g. an italic font's overlapping sidebearings, or a
+  /// hand-authored [ShapeSource] icon with intentionally overlapping
+  /// regions) keeps that fragile operation off the common, correctness-safe
+  /// path.
   static ui.Path _solidsMinusHoles(
     List<Contour> solidContours,
     List<Contour> holeContours,
   ) {
-    final ui.Path solidsPath = pathForContours(solidContours);
-    if (holeContours.isEmpty) return solidsPath;
-    final ui.Path holesPath = pathForContours(holeContours);
-    return ui.Path.combine(ui.PathOperation.difference, solidsPath, holesPath);
+    if (holeContours.isEmpty) return pathForContours(solidContours);
+    final List<ui.Rect> holeBounds = <ui.Rect>[
+      for (final Contour hole in holeContours)
+        pathForContours(<Contour>[hole]).getBounds(),
+    ];
+
+    ui.Path? result;
+    final List<ui.Rect> placedBounds = <ui.Rect>[];
+    for (final Contour solid in solidContours) {
+      final ui.Path solidPath = pathForContours(<Contour>[solid]);
+      final ui.Rect solidBounds = solidPath.getBounds();
+      // A fully collapsed (zero-area) contour — a `growing`/`shrinking`
+      // pair's point-endpoint, see [_areaCorrectedT] — has no visual
+      // contribution either way, but including it via `addPath` (unlike
+      // the old pooled `Path.combine` call, whose boolean op incidentally
+      // normalized zero-area subpaths out of the result entirely) leaves
+      // its raw coordinate sitting in the composited path, silently
+      // widening `getBounds()` to include a point nothing is actually
+      // drawn at.
+      if (solidBounds.isEmpty) continue;
+      final List<Contour> relevantHoles = <Contour>[
+        for (int i = 0; i < holeContours.length; i++)
+          if (holeBounds[i].overlaps(solidBounds)) holeContours[i],
+      ];
+      final ui.Path cutSolid = relevantHoles.isEmpty
+          ? solidPath
+          : ui.Path.combine(
+              ui.PathOperation.difference,
+              solidPath,
+              pathForContours(relevantHoles),
+            );
+
+      if (result == null) {
+        result = cutSolid;
+      } else if (placedBounds.any(
+        (ui.Rect placed) => placed.overlaps(solidBounds),
+      )) {
+        result = ui.Path.combine(ui.PathOperation.union, result, cutSolid);
+      } else {
+        result.addPath(cutSolid, ui.Offset.zero);
+      }
+      placedBounds.add(solidBounds);
+    }
+    return result ?? ui.Path();
   }
 
   static double _windowedT(double t, _PairGroup group, double offset) {

@@ -228,7 +228,14 @@ class ShapeSource extends MorphSource {
   }) : _contours = flipY
            ? <Contour>[for (final Contour c in contours) c.flipY()]
            : contours,
-       _sourceBounds = sourceBounds;
+       // [sourceBounds] is always expressed in the same pre-flip coordinate
+       // space [contours] was authored in (e.g. `path.getBounds()` in
+       // [ShapeSource.fromPath], computed on the original Y-down `path`) —
+       // so it must be flipped right alongside [contours], or `resolveElements`
+       // ends up fitting already-flipped contours against a box that's still
+       // in the other coordinate space, shifting the whole shape well off
+       // the intended y = [0, fontSize] range instead of merely reflecting it.
+       _sourceBounds = flipY ? _flippedY(sourceBounds) : sourceBounds;
 
   /// Creates a [ShapeSource] by sampling [path]'s outline with
   /// [contoursFromPath] instead of requiring pre-built [Contour]s — the
@@ -263,6 +270,11 @@ class ShapeSource extends MorphSource {
 
   final List<Contour> _contours;
   final ui.Rect? _sourceBounds;
+
+  static ui.Rect? _flippedY(ui.Rect? rect) {
+    if (rect == null) return null;
+    return ui.Rect.fromLTRB(rect.left, -rect.bottom, rect.right, -rect.top);
+  }
 
   @override
   List<GlyphPathResult> resolveElements(
