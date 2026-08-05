@@ -151,6 +151,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   most of the animation already settled at one end or the other; at
   `stagger == 0` every glyph moves in lockstep and none of them settle
   until the transition's very end, so this doesn't help there.
+- `PathMorph.pathAt`/`contoursAt` now cache a contour pair's interpolated
+  outline once its own windowed progress settles to exactly `0` or `1` — not
+  only at the whole morph's endpoints, but mid-transition too whenever
+  `contourTimingOffset` is non-zero, since that gives the hole and solid
+  role groups different windowed ranges and pins one group settled while
+  the other is still interpolating. This mirrors `TextMorph`'s settled-slot
+  caching one level down, inside a single `PathMorph`'s own contour pairs —
+  most useful for `GlyphAlignment.wholePath` with many pooled contours,
+  where a `contourTimingOffset` transition previously recomputed every
+  settled contour's cubic lerp and winding on every frame regardless.
+- `PathMorph._classifyHoles`'s O(n²) nesting test now first checks a cheap
+  O(1) bounding-box containment before paying for the O(vertices) ray-cast
+  it used to run unconditionally for every pair — a point outside a
+  polygon's own bounds can never be inside it, so this only ever skips
+  pairs the exact test would have rejected anyway. Most useful for a large
+  `GlyphAlignment.wholePath` pool built from several spatially-separate
+  characters, where most contour pairs' bounds don't overlap at all.
 - Documented the per-frame cost of `PathMorph`/`TextMorph`'s path-boolean
   operations and the O(n²) cost of `_classifyHoles`/`findBestRotation`.
 - `MorphSource.resolveElements` now takes a required `textAlign` parameter,

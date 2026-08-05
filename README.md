@@ -201,19 +201,29 @@ shape morphing).
   `MediaQuery.textScaler` the same way `Text` does, and offers an opt-in
   `announceChanges` flag (`Semantics.liveRegion`) for content that changes
   off-focus (e.g. a live search preview).
-- **Performance scales with contour/vertex count.** Every actively
-  transitioning glyph still re-runs its shape's path-boolean compositing
-  from scratch each frame; this is comfortably fast for the short strings
-  and moderate shape complexity typical UI text/icon morphs involve, but a
-  very long `GlyphAlignment.wholePath` string or a very high-vertex-count
-  `ShapeSource` has no incremental-update path to fall back on. Under
-  `byIndex`/`diff` with a non-zero `stagger`, a glyph that's already
-  settled at one end of its stagger window reuses its cached outline
-  instead of recompositing — see `TextMorph.pathAt`/`frameAt`'s doc
-  comments for what this caching does and doesn't cover. The one-time,
+- **Performance scales with contour/vertex count.** An actively
+  transitioning contour still re-runs its cubic lerp, winding computation,
+  and path-boolean compositing from scratch each frame — this is
+  comfortably fast for the short strings and moderate shape complexity
+  typical UI text/icon morphs involve, but a very long
+  `GlyphAlignment.wholePath` string or a very high-vertex-count
+  `ShapeSource` has no incremental-update path to fall back on for whatever
+  is still genuinely mid-transition at a given frame. Two layers of
+  settled-endpoint caching cover what *isn't* mid-transition: under
+  `byIndex`/`diff` with a non-zero `stagger`, a glyph already settled at one
+  end of its stagger window reuses its cached outline instead of
+  recompositing (see `TextMorph.pathAt`/`frameAt`'s doc comments); inside a
+  single `PathMorph`, a contour pair already settled at `0`/`1` — which
+  happens mid-transition too, for whichever role group `contourTimingOffset`
+  currently pins, including under `wholePath`'s single pooled slot — is
+  cached the same way (see `PathMorph`'s own "Performance" doc section).
+  Neither caches the compositing step itself (`_solidsMinusHoles` still
+  recombines every contour, settled or not, each frame). The one-time,
   per-transition cost of building each glyph pair's `PathMorph` (contour
-  pairing/alignment, not the per-frame compositing) *can* be cached across
-  repeated transitions via `MorphCache`.
+  pairing/alignment, not the per-frame compositing — its hole-nesting test
+  also skips the expensive check outright for any two contours whose
+  bounding boxes don't even overlap) *can* be cached across repeated
+  transitions via `MorphCache`.
 - **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
   `glyph_path_flutter` dependency is a normal pub.dev version constraint,
   so publishing this package to pub.dev is otherwise unblocked.

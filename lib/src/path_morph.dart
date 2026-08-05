@@ -46,8 +46,11 @@ import 'contour_ops.dart';
 /// Pairing/alignment (`_classifyHoles`'s nesting test, `_matchByProximity`'s
 /// greedy nearest-neighbor search, `findBestRotation`'s vertex-correspondence
 /// search) happens once, in the constructor, and costs up to O(n³) in the
-/// number of contours in a role group (dominated by `_matchByProximity`;
-/// the others are O(n²)). [pathAt] itself
+/// number of contours in a role group (dominated by `_matchByProximity`; the
+/// others are O(n²) — though `_classifyHoles` skips its O(vertices) ray-cast
+/// for any pair whose bounding boxes don't even overlap, which is most pairs
+/// in a large [GlyphAlignment.wholePath] pool built from several
+/// spatially-separate characters). [pathAt] itself
 /// is called every animation frame and, whenever any hole contour is present,
 /// performs a real Skia path-boolean subtraction (`ui.PathOperation
 /// .difference`) — not a cheap operation. Both costs scale with contour/
@@ -57,8 +60,20 @@ import 'contour_ops.dart';
 /// points). This is comfortably fast for the short strings and moderately
 /// detailed shapes typical UI text/icon morphs involve; a very long
 /// [GlyphAlignment.wholePath] string, or a very high-vertex-count
-/// [ShapeSource], has no caching or incremental-update path to fall back on
-/// and should be measured before relying on it for smooth 60fps animation.
+/// [ShapeSource], has no *incremental*-update path to fall back on and
+/// should be measured before relying on it for smooth 60fps animation.
+///
+/// One caching path does exist, for a case [GlyphAlignment.wholePath]
+/// specifically benefits from: whenever [contourTimingOffset] is non-zero,
+/// [_windowedT] gives the hole and solid role groups different windowed
+/// ranges within `[0, 1]`, so for a fraction of the animation one whole
+/// group sits settled at one end while the other is still interpolating —
+/// [_cachedContourAt] caches each settled contour instead of recomputing
+/// its cubic lerp and winding every frame for the length of that stretch.
+/// This doesn't help the common `contourTimingOffset == 0` case (nothing
+/// settles mid-transition then), nor the per-frame `_solidsMinusHoles`
+/// compositing cost, which still recombines every contour — settled or
+/// not — from scratch each frame.
 class PathMorph {
   /// Builds a morph between [from] and [to]. Contour matching and alignment
   /// happen once here; [pathAt] only interpolates the precomputed pairs.
@@ -155,7 +170,7 @@ class PathMorph {
     final List<Contour> solidContours = <Contour>[];
     final List<Contour> holeContours = <Contour>[];
     for (final _ContourPair pair in _pairs) {
-      final Contour contour = _contourAt(
+      final Contour contour = _cachedContourAt(
         pair,
         _windowedT(t, pair.group, _contourTimingOffset),
         _useAreaCorrectedPop,
@@ -183,7 +198,7 @@ class PathMorph {
   List<Contour> contoursAt(double t) {
     return <Contour>[
       for (final _ContourPair pair in _pairs)
-        _contourAt(
+        _cachedContourAt(
           pair,
           _windowedT(t, pair.group, _contourTimingOffset),
           _useAreaCorrectedPop,
@@ -284,6 +299,42 @@ class PathMorph {
         : (math.max(0.0, -d), 1.0 + math.min(0.0, -d));
     if (end <= begin) return t < begin ? 0.0 : 1.0;
     return ((t - begin) / (end - begin)).clamp(0.0, 1.0);
+  }
+
+  /// The contour [_contourAt] computes for [pair] at [effectiveT], cached
+  /// whenever [effectiveT] has settled to exactly `0` or `1` — which
+  /// happens not only at the whole morph's own endpoints, but *mid*-
+  /// transition too whenever [contourTimingOffset] is non-zero: that offset
+  /// gives the hole and solid role groups different windowed ranges (see
+  /// [_windowedT]), so for a stretch of the animation one whole group sits
+  /// pinned at one end while the other group is still actively
+  /// interpolating. Without this, every contour in the pinned group would
+  /// still repeat the exact same cubic lerp + winding recomputation every
+  /// single frame of that stretch — the more contours
+  /// `GlyphAlignment.wholePath` has pooled together, the more of that work
+  /// is wasted. Mirrors `TextMorph._Slot.localPathAt`'s own settled-endpoint
+  /// caching one level down, inside a single [PathMorph]'s contour pairs
+  /// instead of across a string's per-glyph slots.
+  static Contour _cachedContourAt(
+    _ContourPair pair,
+    double effectiveT,
+    bool useAreaCorrectedPop,
+  ) {
+    if (effectiveT <= 0.0) {
+      return pair._fromSettledCache ??= _contourAt(
+        pair,
+        0.0,
+        useAreaCorrectedPop,
+      );
+    }
+    if (effectiveT >= 1.0) {
+      return pair._toSettledCache ??= _contourAt(
+        pair,
+        1.0,
+        useAreaCorrectedPop,
+      );
+    }
+    return _contourAt(pair, effectiveT, useAreaCorrectedPop);
   }
 
   static Contour _contourAt(
@@ -416,11 +467,18 @@ class PathMorph {
   /// winding without any visual effect, and it must not be mistaken for a
   /// hole just because it happens to differ from a same-shape stem.
   ///
-  /// O(n²) in `contours.length` (every contour tested against every other).
-  /// Fine for one glyph's own contours, or even a modest
-  /// `GlyphAlignment.wholePath` string; a very long one flattens every
-  /// character's contours into a single pool run through this same
-  /// all-pairs test, so cost grows with the square of total contour count.
+  /// O(n²) in `contours.length` (every contour tested against every other)
+  /// for the nesting test itself — [_isInsidePolygon]'s ray-cast additionally
+  /// costs O(vertices) per pair tested. Fine for one glyph's own contours, or
+  /// even a modest `GlyphAlignment.wholePath` string; a very long one
+  /// flattens every character's contours into a single pool run through this
+  /// same all-pairs test, so cost grows with the square of total contour
+  /// count. [bounds] lets every pair first fail on a cheap O(1) bounding-box
+  /// containment check (a point outside a polygon's own bounds can never be
+  /// inside it) before paying for the ray-cast — for a large pool built from
+  /// several spatially-separate characters, most pairs' bounds don't even
+  /// overlap, so this skips the expensive test far more often than it
+  /// doesn't, without changing which contours end up classified as holes.
   static List<bool> _classifyHoles(
     List<Contour> contours,
     double holeAreaRatioThreshold,
@@ -435,6 +493,9 @@ class PathMorph {
     final List<ui.Offset> centroids = <ui.Offset>[
       for (final List<ui.Offset> polygon in polygons) _averageOf(polygon),
     ];
+    final List<ui.Rect> bounds = <ui.Rect>[
+      for (final List<ui.Offset> polygon in polygons) _boundsOfPoints(polygon),
+    ];
 
     final List<bool> isHole = List<bool>.filled(n, false);
     for (int i = 0; i < n; i++) {
@@ -442,6 +503,7 @@ class PathMorph {
       for (int j = 0; j < n; j++) {
         if (i == j || areas[j] <= areas[i]) continue;
         if (contours[j].winding == contours[i].winding) continue;
+        if (!_containsInclusive(bounds[j], centroids[i])) continue;
         if (!_isInsidePolygon(centroids[i], polygons[j])) continue;
         if (nearestParentArea == null || areas[j] < nearestParentArea) {
           nearestParentArea = areas[j];
@@ -463,6 +525,31 @@ class PathMorph {
       sumY += p.dy;
     }
     return ui.Offset(sumX / points.length, sumY / points.length);
+  }
+
+  static ui.Rect _boundsOfPoints(List<ui.Offset> points) {
+    double minX = double.infinity, minY = double.infinity;
+    double maxX = -double.infinity, maxY = -double.infinity;
+    for (final ui.Offset p in points) {
+      if (p.dx < minX) minX = p.dx;
+      if (p.dy < minY) minY = p.dy;
+      if (p.dx > maxX) maxX = p.dx;
+      if (p.dy > maxY) maxY = p.dy;
+    }
+    return ui.Rect.fromLTRB(minX, minY, maxX, maxY);
+  }
+
+  // `ui.Rect.contains` treats the right/bottom edge as exclusive, which
+  // would make this pre-filter reject a centroid landing exactly on a
+  // polygon's bounding-box edge — a case the ray-cast test below might
+  // still have classified as inside. An inclusive check on all four edges
+  // keeps this purely a safe superset of the exact test, never a stricter
+  // one.
+  static bool _containsInclusive(ui.Rect rect, ui.Offset point) {
+    return point.dx >= rect.left &&
+        point.dx <= rect.right &&
+        point.dy >= rect.top &&
+        point.dy <= rect.bottom;
   }
 
   /// Ray-casting point-in-polygon test against [polygon]'s on-curve
@@ -846,7 +933,7 @@ enum _PairGroup { solid, hole }
 enum _PairKind { matched, growing, shrinking }
 
 class _ContourPair {
-  const _ContourPair(
+  _ContourPair(
     this.from,
     this.to,
     this.kind,
@@ -868,6 +955,13 @@ class _ContourPair {
   /// "how similar" question to answer; its existence is already counted by
   /// [PathMorph.unmatchedFraction].
   final double dissimilarity;
+
+  // Lazily-built caches for `PathMorph._cachedContourAt`'s settled
+  // endpoints (see there) — never invalidated once set, since a
+  // `_ContourPair` is rebuilt fresh for every new `PathMorph`, the same
+  // no-stale-cache guarantee `TextMorph._Slot`'s own lazy caches rely on.
+  Contour? _fromSettledCache;
+  Contour? _toSettledCache;
 }
 
 /// Builds a [ui.Path] from a set of [contours] by wrapping them in a

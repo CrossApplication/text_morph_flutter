@@ -422,6 +422,45 @@ void main() {
       },
     );
 
+    test(
+      'a non-zero contourTimingOffset produces the same shape at a given t '
+      'regardless of what other t values were sampled on the same '
+      'PathMorph first (regression: settled contours are cached per role '
+      'group once contourTimingOffset pins one group at 0 or 1 for part of '
+      'the animation — see PathMorph._cachedContourAt — and a caching bug '
+      'there could serve one end\'s cached contour back for the other)',
+      () {
+        // The outer solid genuinely changes shape (not just gaining a hole)
+        // so that a settled-cache mix-up between its "from" and "to" ends —
+        // e.g. a bug that stores both under the same field — changes the
+        // reported bounds instead of going unnoticed by coincidentally
+        // caching the identical square either way.
+        final List<Contour> from = <Contour>[_squareContour(0, 0, 20, 20)];
+        final List<Contour> to = <Contour>[
+          _squareContour(30, 30, 60, 60),
+          _holeSquareContour(40, 40, 50, 50),
+        ];
+        PathMorph freshMorph() =>
+            PathMorph(from: from, to: to, contourTimingOffset: 0.5);
+
+        // Sampled out of order and revisited, unlike a real animation's
+        // monotonically increasing t — deliberately adversarial for any
+        // per-contour cache keyed on "settled" without also tracking
+        // *which* end it settled at. Each t's ground truth comes from a
+        // brand-new PathMorph queried exactly once, so it can't itself be
+        // corrupted by whatever was queried before it on a shared instance.
+        final PathMorph shared = freshMorph();
+        for (final double t in <double>[1, 0, 0.8, 0.2, 1, 0.4, 0, 0.6]) {
+          expect(
+            shared.pathAt(t).getBounds(),
+            freshMorph().pathAt(t).getBounds(),
+            reason: 'contourTimingOffset must not change the shape at t=$t '
+                'depending on what was sampled on this instance before it',
+          );
+        }
+      },
+    );
+
     test('a hole nests inside its own nearest enclosing shape, not whichever '
         'shape in the pool happens to be biggest (multi-shape pool)', () {
       // A pool with a big, spatially-distant "decoy" shape alongside an
@@ -451,6 +490,60 @@ void main() {
         reason: 'inside the hole — must not be filled',
       );
     });
+
+    test(
+      'classifies holes correctly across several spatially-separate '
+      'ring shapes pooled together, not just one (regression: '
+      '_classifyHoles\' bounding-box pre-filter must only ever skip pairs '
+      'the exact ray-cast test would also have rejected, never one it '
+      'would have accepted)',
+      () {
+        // Three independent "ring" units (a wide, short rectangle with a
+        // real nested hole offset off-center within it), far enough apart
+        // that no pair's bounding boxes overlap — exactly the case the
+        // bounding-box pre-filter is meant to let `_classifyHoles` skip the
+        // expensive ray-cast for, since it's geometrically impossible for
+        // one ring's hole to nest inside a different, distant ring's outer
+        // contour. Deliberately non-square and off-center (not the earlier
+        // tests' symmetric squares) so a bounds calculation that mixed up
+        // the x/y axes, or an off-by-one on an edge, would actually change
+        // which pairs get skipped instead of going unnoticed.
+        final List<Contour> to = <Contour>[
+          _squareContour(0, 0, 30, 10),
+          _holeSquareContour(5, 3, 25, 7),
+          _squareContour(1000, 1000, 1030, 1010),
+          _holeSquareContour(1005, 1003, 1025, 1007),
+          _squareContour(-1030, -1010, -1000, -1000),
+          _holeSquareContour(-1025, -1007, -1005, -1003),
+        ];
+        final PathMorph morph = PathMorph(
+          from: <Contour>[_squareContour(0, 0, 1, 1)],
+          to: to,
+        );
+        final ui.Path atEnd = morph.pathAt(1);
+
+        expect(
+          atEnd.contains(const ui.Offset(15, 5)),
+          isFalse,
+          reason: 'first ring\'s hole must not be filled',
+        );
+        expect(
+          atEnd.contains(const ui.Offset(1015, 1005)),
+          isFalse,
+          reason: 'second ring\'s hole must not be filled',
+        );
+        expect(
+          atEnd.contains(const ui.Offset(-1015, -1005)),
+          isFalse,
+          reason: 'third ring\'s hole must not be filled',
+        );
+        // Sanity check: each ring's solid band (outside the hole, inside
+        // the outer rectangle) must still render as ordinary fill.
+        expect(atEnd.contains(const ui.Offset(2, 2)), isTrue);
+        expect(atEnd.contains(const ui.Offset(1002, 1002)), isTrue);
+        expect(atEnd.contains(const ui.Offset(-1028, -1008)), isTrue);
+      },
+    );
 
     test('a hole with no counterpart never renders as a stray filled patch '
         'once its enclosing solid has moved away from it (regression: '
