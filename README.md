@@ -111,7 +111,10 @@ currently displayed and animates between them.
   - **`TextSource`** — renders a string in a `Font`. `text` may contain
     explicit `\n` line breaks, and `maxWidth` additionally word-wraps
     against a fixed width — both flow through the same per-glyph alignment/
-    stagger/caching pipeline as single-line text.
+    stagger/caching pipeline as single-line text. `rtlScript` opts a pure,
+    non-cursive right-to-left string (e.g. Hebrew) into mirrored glyph
+    order and punctuation — see [Known limitations](#known-limitations)
+    for exactly what it does and doesn't cover.
   - **`ShapeSource`** — renders an arbitrary vector shape (a list of
     `glyph_path` `Contour`s, e.g. parsed from SVG path data or built by hand)
     fitted to the surrounding text's size. `target` can switch between
@@ -187,13 +190,24 @@ shape morphing).
 
 ## Known limitations
 
-- **LTR text order only.** `MorphingText` supports multiple lines (`\n` and
-  `maxWidth` word-wrap via `TextSource`) and `left`/`right`/`center`/
-  `start`/`end`/`justify` alignment via `textAlign` — but there's no
-  right-to-left/bidi support: glyph order always follows the font's
-  left-to-right advance widths, with no Unicode Bidi reordering or mirrored
-  characters (e.g. `(`/`)`). Genuinely bidi text needs a different widget
-  built around the same `TextMorph`/`PathMorph` geometry layer.
+- **LTR text order only, plus opt-in mirroring for pure RTL scripts.**
+  `MorphingText` supports multiple lines (`\n` and `maxWidth` word-wrap via
+  `TextSource`) and `left`/`right`/`center`/`start`/`end`/`justify` alignment
+  via `textAlign`. Glyph order still always follows the font's left-to-right
+  advance widths by default, but `TextSource.rtlScript` opts a line into
+  mirrored rendering — reversed glyph order plus paired-punctuation swapping
+  (`()`/`[]`/`{}`/`<>`/`«»`/`‹›`) — which is honest and correct for a pure,
+  non-cursive right-to-left script (the realistic case: Hebrew) with no
+  embedded LTR run. This is deliberately narrower than real bidi: it's not
+  Unicode Bidi (UAX #9) reordering, so genuinely mixed-direction content (an
+  RTL sentence with an embedded Latin brand name or phone number) isn't
+  handled correctly, and it's not contextual shaping, so cursive/joining
+  scripts like Arabic, Farsi, or Urdu — which need each letter substituted
+  with its own initial/medial/final/isolated form — aren't either (the
+  underlying `glyph_path` font layer only supports ligature substitution, not
+  the contextual substitution or mark attachment those scripts need). Fully
+  general bidi/shaping text needs a different widget built around the same
+  `TextMorph`/`PathMorph` geometry layer.
 - **Accessibility.** `MorphingText` exposes its current `target`'s text as a
   `Semantics` label (so a screen reader reads the string, same as it would
   for equivalent plain text — a `ShapeSource` target has no natural text of

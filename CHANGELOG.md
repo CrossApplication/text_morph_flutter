@@ -8,6 +8,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `TextSource.rtlScript`, an opt-in flag that mirrors a line's glyph order
+  and swaps paired punctuation (`()`/`[]`/`{}`/`<>`/`«»`/`‹›`) for its
+  counterpart — correct for a pure, non-cursive right-to-left script (the
+  realistic case: Hebrew) with no embedded LTR run. This is deliberately
+  narrower than real Unicode Bidi (UAX #9) reordering or contextual
+  shaping (needed for cursive scripts like Arabic) — see its doc comment
+  for exactly what it does and doesn't cover. Previously `TextSource` had
+  no way to render right-to-left content correctly at all; glyph order
+  always followed the font's literal left-to-right advance widths.
 - `MorphingText` now honors the platform's "reduce motion" accessibility
   setting (`MediaQuery.disableAnimations`): a `target`/`color`/`stroke`
   change still completes, but in a single frame instead of animating over

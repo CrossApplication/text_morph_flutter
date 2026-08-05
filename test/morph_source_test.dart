@@ -126,6 +126,60 @@ void main() {
       );
     });
 
+    test('rtlScript mirrors a line\'s glyph order and swaps paired '
+        'punctuation for its counterpart, so a pure right-to-left line '
+        'renders visually correct without a separate bidi engine '
+        '(regression: rtlScript previously did not exist and text always '
+        'rendered in the font\'s literal left-to-right order)', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: 'AB(C)D',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'D(C)BA');
+    });
+
+    test('rtlScript mirrors each line independently, leaving explicit \\n '
+        'line breaks (and therefore line count/order) untouched', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: 'AB\nCD',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements, hasLength(4));
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'BADC');
+    });
+
+    test('two TextSources differing only in rtlScript are unequal, so an '
+        'rtlScript-only change is recognized as a real target change', () {
+      expect(
+        TextSource(font: font, text: 'Hello') ==
+            TextSource(font: font, text: 'Hello', rtlScript: true),
+        isFalse,
+      );
+      expect(
+        TextSource(font: font, text: 'Hello', rtlScript: true),
+        TextSource(font: font, text: 'Hello', rtlScript: true),
+      );
+    });
+
+    test('semanticLabel still exposes the original logical text under '
+        'rtlScript, not the mirrored visual order a screen reader should '
+        'never be read', () {
+      expect(
+        TextSource(font: font, text: 'AB(C)D', rtlScript: true).semanticLabel,
+        'AB(C)D',
+      );
+    });
+
     test('referenceHeight overrides MorphSource\'s bare-fontSize default '
         'with the real ascender/descender-based single-line height', () {
       final double scale = _fontSize / font.unitsPerEm;

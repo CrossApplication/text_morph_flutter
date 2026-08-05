@@ -68,13 +68,19 @@ abstract class MorphSource {
 /// splitting). Without either, [text] renders as the single line it always
 /// did before multi-line support existed.
 ///
-/// Implements value equality by [font] identity, [text] content, and
-/// [maxWidth], so [MorphingText] can tell whether `target` actually changed
-/// across a rebuild even when the caller constructs a fresh [TextSource]
-/// inline every `build()` (the common case) rather than storing one.
+/// Implements value equality by [font] identity, [text] content, [maxWidth],
+/// and [rtlScript], so [MorphingText] can tell whether `target` actually
+/// changed across a rebuild even when the caller constructs a fresh
+/// [TextSource] inline every `build()` (the common case) rather than storing
+/// one.
 class TextSource extends MorphSource {
   /// Creates a [TextSource] for [text] rendered in [font].
-  const TextSource({required this.font, required this.text, this.maxWidth});
+  const TextSource({
+    required this.font,
+    required this.text,
+    this.maxWidth,
+    this.rtlScript = false,
+  });
 
   /// The parsed font providing glyph outlines and metrics.
   final Font font;
@@ -87,6 +93,30 @@ class TextSource extends MorphSource {
   /// breaks it already contains — see [TextLayout.layout]. `null` (the
   /// default) applies no word-wrap.
   final double? maxWidth;
+
+  /// Whether [text] is a pure, non-cursive right-to-left script — the
+  /// realistic case is Hebrew — that should render mirrored: each line's
+  /// glyph order reversed, with paired punctuation (`()`, `[]`, `{}`,
+  /// `<>`, and the guillemets `«»`/`‹›`) swapped for its mirrored
+  /// counterpart. `false` (the default) renders [text] exactly as [font]'s
+  /// left-to-right advance widths dictate, unchanged.
+  ///
+  /// This is deliberately narrower than full Unicode Bidi (UAX #9): it
+  /// mirrors an entire line as one unit, so it's only correct for [text]
+  /// that is entirely the target RTL script with no embedded LTR run (a
+  /// Latin brand name, a phone number, ...) — genuinely mixed-direction
+  /// content needs real per-run bidi reordering, which this does not do.
+  /// It's also not contextual shaping: cursive/joining scripts like
+  /// Arabic, Farsi, or Urdu need each letter substituted with its own
+  /// initial/medial/final/isolated form depending on its neighbors, which
+  /// [font] has no support for (only ligature substitution) — so
+  /// [rtlScript] is honest and correct for Hebrew-like non-cursive RTL
+  /// scripts, not for those. Combining it with [maxWidth] wraps the
+  /// already-mirrored sequence, so wrap points won't necessarily land
+  /// where a true RTL layout would break — prefer explicit `\n` line
+  /// breaks over relying on [maxWidth]'s automatic wrapping for
+  /// [rtlScript] content.
+  final bool rtlScript;
 
   @override
   List<GlyphPathResult> resolveElements(
@@ -141,12 +171,45 @@ class TextSource extends MorphSource {
     TextAlign alignment = TextAlign.left,
   }) {
     return TextLayout(font).layout(
-      text,
+      rtlScript ? _mirroredForRtl(text) : text,
       fontSize: fontSize,
       maxWidth: maxWidth,
       alignment: alignment,
     );
   }
+
+  // Reverses each line's rune order (line breaks stay in place — only the
+  // content within a line mirrors) and swaps any paired-punctuation
+  // character for its counterpart, so feeding the result through the same
+  // left-to-right layout pipeline `text` always goes through produces the
+  // correct visual result for a pure RTL line — see `rtlScript`'s doc
+  // comment for exactly what this does and doesn't cover.
+  static String _mirroredForRtl(String text) =>
+      text.split('\n').map(_mirroredLine).join('\n');
+
+  static String _mirroredLine(String line) {
+    final StringBuffer mirrored = StringBuffer();
+    for (final int rune in line.runes.toList().reversed) {
+      final String char = String.fromCharCode(rune);
+      mirrored.write(_bidiMirrorPairs[char] ?? char);
+    }
+    return mirrored.toString();
+  }
+
+  static const Map<String, String> _bidiMirrorPairs = <String, String>{
+    '(': ')',
+    ')': '(',
+    '[': ']',
+    ']': '[',
+    '{': '}',
+    '}': '{',
+    '<': '>',
+    '>': '<',
+    '«': '»',
+    '»': '«',
+    '‹': '›',
+    '›': '‹',
+  };
 
   // Translating a closed contour doesn't change its signed area or winding
   // direction, so those carry over unchanged — only the coordinates shift,
@@ -178,10 +241,11 @@ class TextSource extends MorphSource {
       other is TextSource &&
       other.font == font &&
       other.text == text &&
-      other.maxWidth == maxWidth;
+      other.maxWidth == maxWidth &&
+      other.rtlScript == rtlScript;
 
   @override
-  int get hashCode => Object.hash(font, text, maxWidth);
+  int get hashCode => Object.hash(font, text, maxWidth, rtlScript);
 }
 
 /// A morph endpoint rendering a single arbitrary vector shape.
