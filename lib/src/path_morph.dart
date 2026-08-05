@@ -61,7 +61,12 @@ import 'contour_ops.dart';
 /// detailed shapes typical UI text/icon morphs involve; a very long
 /// [GlyphAlignment.wholePath] string, or a very high-vertex-count
 /// [ShapeSource], has no *incremental*-update path to fall back on and
-/// should be measured before relying on it for smooth 60fps animation.
+/// should be measured before relying on it for smooth 60fps animation. Every
+/// individual contour is additionally capped at [_maxVerticesPerContour]
+/// vertices (see there) before any of the above runs, so an
+/// externally-sourced contour with a pathological vertex count of its own
+/// degrades to a coarser approximation instead of leaving any of these
+/// per-contour costs unbounded regardless of contour *count*.
 ///
 /// One caching path does exist, for a case [GlyphAlignment.wholePath]
 /// specifically benefits from: whenever [contourTimingOffset] is non-zero,
@@ -120,6 +125,46 @@ class PathMorph {
   /// improves on for the common case, kept here as a cheap fallback for
   /// however a pool this large arose.
   static const int _maxContoursForProximityMatch = 200;
+
+  /// Hard cap on vertices (equivalently, cubic segments) any single incoming
+  /// contour is allowed to carry into this pipeline — enforced once, up
+  /// front, in [_buildPairs] via [_boundedContour], before [_classifyHoles],
+  /// [_matchByProximity], or [alignContourPair] ever see it.
+  ///
+  /// The two caps above bound cost that scales with contour *count*; neither
+  /// helps if the pool stays small but one contour is itself enormous — every
+  /// per-contour cost downstream (`_classifyHoles`'s O(vertices) ray-cast,
+  /// `alignContourPair`'s [matchSegmentCount]/[findBestRotation], whose costs
+  /// this contour's size would otherwise force onto whatever it's paired
+  /// with too) still scales with that one contour's vertex count with no
+  /// ceiling. [ShapeSource.fromPath] already avoids this via
+  /// [contoursFromPath]'s own vertex cap, but [ShapeSource]'s primary
+  /// constructor accepts pre-built [Contour]s directly — e.g. from an SVG
+  /// path data parser the caller wrote — with no such limit of its own, and
+  /// nothing stops a future [MorphSource] from doing the same. Matches
+  /// [contoursFromPath]'s cap value for consistency: a contour built either
+  /// way ends up bounded the same amount.
+  static const int _maxVerticesPerContour = 2000;
+
+  /// Returns [contour] unchanged if it's already at or under
+  /// [_maxVerticesPerContour] vertices; otherwise returns a decimated
+  /// replacement — same winding, reduced fidelity — via
+  /// [decimateToMaxSegments]. See [_maxVerticesPerContour] for why every
+  /// contour is passed through this before anything else touches it.
+  static Contour _boundedContour(Contour contour) {
+    final CubicContour cubic = cubicContourFromContour(contour);
+    if (cubic.segments.length <= _maxVerticesPerContour) return contour;
+    final List<PathCommand> commands = cubicContourToCommands(
+      decimateToMaxSegments(cubic, _maxVerticesPerContour),
+    );
+    final ({WindingDirection winding, double signedArea}) w =
+        computeWindingResult(commands);
+    return Contour(
+      commands: commands,
+      winding: w.winding,
+      signedArea: w.signedArea,
+    );
+  }
 
   /// The fraction of this path's contour pairs that have no counterpart on
   /// the other side (and so grow/shrink from a point rather than morphing
@@ -409,6 +454,18 @@ class PathMorph {
     double selfWobbleDetour,
     math.Random wobbleRandom,
   ) {
+    // Bounds each contour's own vertex count before anything below runs —
+    // see [_maxVerticesPerContour] for why this can't wait until
+    // [alignContourPair] (`_classifyHoles`'s ray-cast and
+    // `_matchByProximity`'s centroid/cost-matrix work both touch raw
+    // per-contour vertex data too).
+    final List<Contour> boundedFrom = <Contour>[
+      for (final Contour c in from) _boundedContour(c),
+    ];
+    final List<Contour> boundedTo = <Contour>[
+      for (final Contour c in to) _boundedContour(c),
+    ];
+
     // Contours are matched separately within their own "role" group — solid
     // shapes with solid shapes, holes/counters with holes/counters — never
     // across roles. See [_classifyHoles] for how a contour's role is
@@ -416,8 +473,8 @@ class PathMorph {
     // side's winding to reverse for vertex correspondence, which flips its
     // fill direction — turning a hole into a filled region (or vice versa)
     // at whichever end wasn't reversed.
-    final List<Contour> fromSorted = _sortedByArea(from);
-    final List<Contour> toSorted = _sortedByArea(to);
+    final List<Contour> fromSorted = _sortedByArea(boundedFrom);
+    final List<Contour> toSorted = _sortedByArea(boundedTo);
 
     final (List<Contour> fromSolid, List<Contour> fromHoles) = _splitByRole(
       fromSorted,

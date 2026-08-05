@@ -270,6 +270,39 @@ CubicContour wobbledContourAround(
   ]);
 }
 
+/// Reduces [contour] to at most [maxSegments] segments by keeping every
+/// `ceil(originalCount / maxSegments)`-th on-curve vertex and connecting the
+/// kept vertices with straight segments — discarding curve bulge along the
+/// way, the same fidelity-for-a-bounded-count trade [contoursFromPath] makes
+/// for its own vertex cap. Returns [contour] unchanged if it already has at
+/// most [maxSegments] segments.
+///
+/// [subdivideToCount] only ever *adds* segments, so without a companion that
+/// can shrink an oversized contour, a single externally-sourced contour with
+/// tens of thousands of vertices (e.g. a [ShapeSource] built directly from
+/// dense pre-sampled path data rather than [ShapeSource.fromPath], which
+/// already caps this via [contoursFromPath]) would force whatever it's
+/// paired with up to that same vertex count via [matchSegmentCount], then
+/// pay [findBestRotation]'s O(n²) search on top — both costs scaling with
+/// the *attacker- or data-supplied* contour's size, not anything the caller
+/// of [PathMorph] controls.
+CubicContour decimateToMaxSegments(CubicContour contour, int maxSegments) {
+  final int n = contour.segments.length;
+  if (n <= maxSegments) return contour;
+  final List<Offset> vertices = contour.vertices;
+  final int stride = (n / maxSegments).ceil();
+  final List<Offset> kept = <Offset>[
+    for (int i = 0; i < n; i += stride) vertices[i],
+  ];
+  final Offset start = kept.first;
+  final List<CubicSegment> segments = <CubicSegment>[
+    for (int i = 1; i < kept.length; i++)
+      CubicSegment(kept[i - 1], kept[i], kept[i]),
+    CubicSegment(kept.last, start, start),
+  ];
+  return CubicContour(start, segments);
+}
+
 /// Finds the cyclic rotation of [b] whose vertices best line up with [a]'s,
 /// by minimizing total squared on-curve-point distance. Both contours must
 /// already have the same segment count.

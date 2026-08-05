@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:text_morph_flutter/src/contour_ops.dart';
@@ -58,6 +60,35 @@ void main() {
       final CubicContour same = subdivideToCount(square, 2);
       expect(same.segments.length, 4);
       expect(same.vertices, square.vertices);
+    });
+  });
+
+  group('decimateToMaxSegments', () {
+    CubicContour manySidedPolygon(int sides) {
+      final List<PathCommand> commands = <PathCommand>[
+        MoveTo(10, 0),
+        for (int i = 1; i < sides; i++)
+          LineTo(
+            10 * math.cos(2 * math.pi * i / sides),
+            10 * math.sin(2 * math.pi * i / sides),
+          ),
+        ClosePath(),
+      ];
+      return cubicContourFromContour(_contourFromCommands(commands));
+    }
+
+    test('leaves a contour at or under the cap unchanged', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      expect(identical(decimateToMaxSegments(square, 4), square), isTrue);
+      expect(identical(decimateToMaxSegments(square, 8), square), isTrue);
+    });
+
+    test('reduces an oversized contour to at most maxSegments segments', () {
+      final CubicContour polygon = manySidedPolygon(5000);
+      final CubicContour decimated = decimateToMaxSegments(polygon, 200);
+      expect(decimated.segments.length, lessThanOrEqualTo(200));
+      // Still a closed loop with distinct vertices, not a degenerate point.
+      expect(decimated.vertices.toSet().length, greaterThan(1));
     });
   });
 

@@ -791,6 +791,53 @@ void main() {
       });
     });
 
+    group('oversized single contour', () {
+      Contour manySidedPolygon(int sides, double radius, double cx, double cy) {
+        final List<PathCommand> commands = <PathCommand>[
+          MoveTo(cx + radius, cy),
+          for (int i = 1; i < sides; i++)
+            LineTo(
+              cx + radius * math.cos(2 * math.pi * i / sides),
+              cy + radius * math.sin(2 * math.pi * i / sides),
+            ),
+          ClosePath(),
+        ];
+        final ({WindingDirection winding, double signedArea}) w =
+            computeWindingResult(commands);
+        return Contour(
+          commands: commands,
+          winding: w.winding,
+          signedArea: w.signedArea,
+        );
+      }
+
+      test('a single contour far above the per-contour vertex cap still '
+          'builds a valid PathMorph instead of hanging on O(n²) alignment '
+          'work — e.g. a ShapeSource built directly from dense pre-sampled '
+          'path data rather than ShapeSource.fromPath, which caps this '
+          'itself via contoursFromPath', () {
+        // Well above `PathMorph`'s per-contour vertex cap (2000) — without
+        // it, `matchSegmentCount` would subdivide the other side up to this
+        // count and `findBestRotation` would then search over it, both
+        // O(n²) in a count this library never chose.
+        final List<Contour> from = <Contour>[
+          manySidedPolygon(20000, 10, 0, 0),
+        ];
+        final List<Contour> to = <Contour>[_squareContour(0, 0, 12, 12)];
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        expect(morph.unmatchedFraction, 0.0);
+        expect(
+          morph.pathAt(0.5).getBounds().isEmpty,
+          isFalse,
+          reason:
+              'a mid-flight frame should still composite to a '
+              'non-degenerate shape',
+        );
+      });
+    });
+
     group('contoursAt', () {
       test('matches the geometry pathAt composites, at several t values', () {
         final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
