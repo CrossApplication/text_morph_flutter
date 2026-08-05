@@ -8,6 +8,10 @@ import 'dart:ui' as ui;
 
 import 'package:glyph_path/glyph_path.dart';
 
+/// Hard cap on sampled vertices per sub-path, regardless of [sampleSpacing]
+/// or the sub-path's length — see [contoursFromPath].
+const int _maxStepsPerSubPath = 2000;
+
 /// Samples [path] into polyline-approximated [Contour]s, one per sub-path
 /// reported by [ui.Path.computeMetrics] — the entry point for morphing an
 /// arbitrary [ui.Path] (e.g. one sampled from an icon, drawn by hand, or
@@ -32,6 +36,9 @@ import 'package:glyph_path/glyph_path.dart';
 ///
 /// A sub-path with fewer than two sampled points (a degenerate/empty
 /// sub-path) is skipped.
+///
+/// Regardless of [sampleSpacing], no sub-path contributes more than
+/// [_maxStepsPerSubPath] vertices — see there.
 List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
   assert(sampleSpacing > 0, 'sampleSpacing must be positive');
   final List<Contour> contours = <Contour>[];
@@ -39,7 +46,17 @@ List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
     final double length = metric.length;
     if (length <= 0) continue;
 
-    final int steps = math.max(1, (length / sampleSpacing).ceil());
+    // Capped regardless of how small `sampleSpacing` is (or how long this
+    // sub-path is) so a very long or convoluted sub-path sampled from
+    // externally-sourced vector data can't produce an unbounded number of
+    // vertices — and, downstream, unbounded O(vertices²) alignment work per
+    // contour pair in `PathMorph`. Above the cap, the effective spacing
+    // widens past the requested `sampleSpacing` instead of growing the
+    // vertex count further.
+    final int steps = math.min(
+      _maxStepsPerSubPath,
+      math.max(1, (length / sampleSpacing).ceil()),
+    );
     final List<PathCommand> commands = <PathCommand>[];
     for (int i = 0; i <= steps; i++) {
       final double distance = math.min(i * length / steps, length);

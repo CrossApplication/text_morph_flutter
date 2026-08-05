@@ -47,6 +47,27 @@ void main() {
     test('an empty path yields no contours', () {
       expect(contoursFromPath(ui.Path()), isEmpty);
     });
+
+    test('a very long sub-path sampled with a tiny sampleSpacing stays capped '
+        'at a bounded vertex count instead of growing without limit', () {
+      // A single very long zigzag sub-path, approximating externally-
+      // sourced vector data long enough that `length / sampleSpacing`
+      // would otherwise demand tens of millions of samples.
+      final ui.Path path = ui.Path()..moveTo(0, 0);
+      for (int i = 1; i <= 2000; i++) {
+        path.lineTo(i * 10.0, i.isEven ? 0 : 10);
+      }
+
+      final List<Contour> contours = contoursFromPath(
+        path,
+        sampleSpacing: 0.001,
+      );
+      final int totalVertices = contours.fold(
+        0,
+        (int sum, Contour c) => sum + c.commands.length,
+      );
+      expect(totalVertices, lessThan(5000));
+    });
   });
 }
 

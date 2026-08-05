@@ -754,6 +754,43 @@ void main() {
       );
     });
 
+    group('large contour counts', () {
+      test('a pool larger than the hole-classification/proximity-match caps '
+          'still builds a valid PathMorph — pairing degrades to area rank '
+          'rather than paying O(n²)/O(n³) matching cost', () {
+        // 250 non-overlapping, same-winding (solid) squares on each side —
+        // above both `_maxContoursForHoleClassification` (300, checked
+        // against the combined from+to pool passed to `_splitByRole`) and
+        // `_maxContoursForProximityMatch` (200, checked per role group).
+        final List<Contour> from = <Contour>[
+          for (int i = 0; i < 250; i++)
+            _squareContour(
+              i * 12.0,
+              0,
+              i * 12.0 + 10,
+              10.0 + i * 0.01, // slightly different areas, no ties.
+            ),
+        ];
+        final List<Contour> to = <Contour>[
+          for (int i = 0; i < 250; i++)
+            _squareContour(i * 12.0, 50, i * 12.0 + 10, 60.0 + i * 0.01),
+        ];
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        // Same count on each side, no holes among plain solid squares:
+        // every contour finds a counterpart, none left to grow/shrink.
+        expect(morph.unmatchedFraction, 0.0);
+        expect(
+          morph.pathAt(0.5).getBounds().isEmpty,
+          isFalse,
+          reason:
+              'a mid-flight frame should still composite to a '
+              'non-degenerate shape',
+        );
+      });
+    });
+
     group('contoursAt', () {
       test('matches the geometry pathAt composites, at several t values', () {
         final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];

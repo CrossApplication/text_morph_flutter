@@ -257,6 +257,15 @@ class TextMorph {
     );
   }
 
+  /// Above this many glyphs on either side, [GlyphAlignment.diff]'s O(n·m)
+  /// edit-distance table (see [_diffAlignment]) is expensive enough to jank
+  /// the UI thread while building the morph — silently fall back to
+  /// [GlyphAlignment.byIndex]'s O(n) pairing instead, regardless of the
+  /// requested [MorphOptions.alignment]. Ordinary UI text — even a long
+  /// paragraph — stays comfortably under this; it only matters for
+  /// externally-sourced text morphed without a caller-imposed length limit.
+  static const int _maxDiffAlignmentGlyphs = 400;
+
   static List<_Slot> _buildAlignedSlots(
     List<GlyphPathResult> fromGlyphs,
     List<GlyphPathResult> toGlyphs,
@@ -269,7 +278,10 @@ class TextMorph {
     double toFontSize,
     MorphCache? cache,
   ) {
-    final List<_AlignOp> ops = options.alignment == GlyphAlignment.byIndex
+    final List<_AlignOp> ops =
+        options.alignment == GlyphAlignment.byIndex ||
+            fromGlyphs.length > _maxDiffAlignmentGlyphs ||
+            toGlyphs.length > _maxDiffAlignmentGlyphs
         ? _byIndexAlignment(fromGlyphs.length, toGlyphs.length)
         : _diffAlignment(fromGlyphs, toGlyphs);
 
@@ -864,7 +876,9 @@ class TextMorph {
   /// This is the classic edit-distance dynamic-programming table (insert,
   /// delete, and pair/substitute), just scored by `(pop count, real-match
   /// count)` instead of a single cost — an O(n·m) table, fine for the
-  /// short strings text UI typically morphs between.
+  /// short strings text UI typically morphs between. Only ever called for
+  /// glyph counts up to [_maxDiffAlignmentGlyphs]; [_buildAlignedSlots]
+  /// falls back to [_byIndexAlignment] above that.
   static List<_AlignOp> _diffAlignment(
     List<GlyphPathResult> fromGlyphs,
     List<GlyphPathResult> toGlyphs,

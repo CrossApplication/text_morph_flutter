@@ -343,11 +343,18 @@ class _SearchCard extends StatelessWidget {
                     enabled: enabled,
                     onChanged: onChanged,
                     style: const TextStyle(fontSize: 16),
+                    // Bounds the raw query `_topSuggestion` falls back to
+                    // when nothing matches (see there) — a real search box
+                    // should cap input length before handing it to `Morph`
+                    // rather than relying on the library's own internal
+                    // safety cap for pathologically long text.
+                    maxLength: 40,
                     decoration: const InputDecoration(
                       hintText: _placeholder,
                       border: InputBorder.none,
                       isDense: true,
                       contentPadding: EdgeInsets.symmetric(vertical: 14),
+                      counterText: '',
                     ),
                   ),
                 ),

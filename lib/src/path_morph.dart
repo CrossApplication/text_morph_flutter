@@ -103,6 +103,24 @@ class PathMorph {
   final double _contourTimingOffset;
   final bool _useAreaCorrectedPop;
 
+  /// Above this many contours in one pool (both roles combined, before
+  /// [_splitByRole]), [_classifyHoles]'s O(n²) nesting test — each pair
+  /// additionally costing an O(vertices) ray-cast when their bounds overlap
+  /// — is skipped entirely and every contour in the pool is treated as
+  /// solid. A pathologically large [GlyphAlignment.wholePath] string or a
+  /// very high-vertex-count [ShapeSource] loses hole/counter detection
+  /// rather than blocking the UI thread while classifying it; ordinary
+  /// glyphs and icons never come close to this many contours.
+  static const int _maxContoursForHoleClassification = 300;
+
+  /// Above this many contours on either side of one role group,
+  /// [_matchByProximity]'s O(m·n) cost matrix and O(min(m,n)·m·n) greedy
+  /// search are skipped in favor of pairing purely by area rank (see
+  /// [_matchByAreaRank]) — the approach [_matchByProximity] itself
+  /// improves on for the common case, kept here as a cheap fallback for
+  /// however a pool this large arose.
+  static const int _maxContoursForProximityMatch = 200;
+
   /// The fraction of this path's contour pairs that have no counterpart on
   /// the other side (and so grow/shrink from a point rather than morphing
   /// between two real shapes). Used by `MorphStyle.auto` to decide whether
@@ -433,6 +451,9 @@ class PathMorph {
     double holeAreaRatioThreshold,
   ) {
     if (areaSorted.isEmpty) return (const <Contour>[], const <Contour>[]);
+    if (areaSorted.length > _maxContoursForHoleClassification) {
+      return (areaSorted, const <Contour>[]);
+    }
     final List<bool> isHole = _classifyHoles(
       areaSorted,
       holeAreaRatioThreshold,
@@ -684,6 +705,10 @@ class PathMorph {
         unmatchedTo: List<int>.generate(n, (int i) => i),
       );
     }
+    if (m > _maxContoursForProximityMatch ||
+        n > _maxContoursForProximityMatch) {
+      return _matchByAreaRank(m, n);
+    }
 
     final List<ui.Offset> fromCentroids = <ui.Offset>[
       for (final Contour c in fromGroup) _centroidOf(c),
@@ -755,6 +780,26 @@ class PathMorph {
         for (int j = 0; j < n; j++)
           if (!toUsed[j]) j,
       ],
+    );
+  }
+
+  /// Pairs the first `min(m, n)` indices of each group index-for-index,
+  /// leaving the longer group's tail unmatched. Both groups reaching here
+  /// are already sorted by descending area (see [_sortedByArea]/
+  /// [_splitByRole]), so this reproduces plain area-rank pairing — the
+  /// cheap O(min(m, n)) fallback [_matchByProximity] uses above
+  /// [_maxContoursForProximityMatch].
+  static ({
+    List<(int, int)> matchedIndices,
+    List<int> unmatchedFrom,
+    List<int> unmatchedTo,
+  })
+  _matchByAreaRank(int m, int n) {
+    final int k = math.min(m, n);
+    return (
+      matchedIndices: <(int, int)>[for (int i = 0; i < k; i++) (i, i)],
+      unmatchedFrom: <int>[for (int i = k; i < m; i++) i],
+      unmatchedTo: <int>[for (int j = k; j < n; j++) j],
     );
   }
 
