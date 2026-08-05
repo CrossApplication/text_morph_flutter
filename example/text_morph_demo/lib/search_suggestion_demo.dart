@@ -1,5 +1,5 @@
 /// A search-suggestion demo: as a query is typed (or cleared and retyped),
-/// the best-matching candidate morphs into view via [MorphingText] instead
+/// the best-matching candidate morphs into view via [Morph] instead
 /// of crossfading or snapping.
 ///
 /// Styled like a real in-app search sheet — a floating rounded card with a
@@ -35,9 +35,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // `glyph_path` exports its own `TextAlign` (left/center/right only); hidden
-// here so the unqualified name resolves to `MorphingText.textAlign`'s
+// here so the unqualified name resolves to `Morph.textAlign`'s
 // Flutter `TextAlign` instead of an ambiguous-import error — see
-// `morphing_text.dart`'s own imports for the same workaround.
+// `morph.dart`'s own imports for the same workaround.
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
@@ -64,11 +64,26 @@ const List<String> _candidates = <String>[
 // candidate-to-candidate morph. Only clears to empty once, at the very end,
 // to also show the Trending section reappear.
 const List<String> _autoplayScript = <String>[
-  's', 'se', 'sea', 'seat',
-  'd', 'de', 'den', 'denv',
-  'c', 'ch', 'chi', 'chic',
-  'p', 'po', 'por', 'port',
-  'm', 'mi', 'mia', 'miam',
+  's',
+  'se',
+  'sea',
+  'seat',
+  'd',
+  'de',
+  'den',
+  'denv',
+  'c',
+  'ch',
+  'chi',
+  'chic',
+  'p',
+  'po',
+  'por',
+  'port',
+  'm',
+  'mi',
+  'mia',
+  'miam',
   '',
 ];
 
@@ -135,7 +150,7 @@ class _SearchSuggestionDemoPageState extends State<SearchSuggestionDemoPage> {
 
   /// The candidate whose prefix matches the current query, falling back to
   /// a substring match, then to the raw query, then to [_placeholder] —
-  /// always non-empty, since [MorphingText] needs *some* target.
+  /// always non-empty, since [Morph] needs *some* target.
   String get _topSuggestion {
     final List<String> matches = _matches;
     if (matches.isNotEmpty) return matches.first;
@@ -216,8 +231,7 @@ class _SearchSuggestionDemoPageState extends State<SearchSuggestionDemoPage> {
               _showDebugInfo ? Icons.bug_report : Icons.bug_report_outlined,
             ),
             tooltip: _showDebugInfo ? 'Hide debug info' : 'Show debug info',
-            onPressed: () =>
-                setState(() => _showDebugInfo = !_showDebugInfo),
+            onPressed: () => setState(() => _showDebugInfo = !_showDebugInfo),
           ),
         ],
       ),
@@ -408,11 +422,7 @@ class _TrendingSection extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             child: Row(
               children: [
-                const Icon(
-                  Icons.trending_up,
-                  size: 18,
-                  color: Colors.black26,
-                ),
+                const Icon(Icons.trending_up, size: 18, color: Colors.black26),
                 const SizedBox(width: 12),
                 Text(
                   candidate,
@@ -460,7 +470,7 @@ class _SuggestionsSection extends StatelessWidget {
                 const Icon(Icons.search, size: 24, color: _accent),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: MorphingText(
+                  child: Morph(
                     font: font,
                     target: TextSource(font: font, text: topSuggestion),
                     fontSize: 32,

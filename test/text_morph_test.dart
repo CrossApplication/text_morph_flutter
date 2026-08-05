@@ -15,8 +15,8 @@ import 'package:text_morph_flutter/src/text_morph.dart';
 const double _fontSize = 64;
 
 /// Wraps a [TextMorph]'s snapshot at a fixed [t] as a [MorphSource] — the
-/// same mechanism `MorphingText` uses internally (see `_InterpolatedSnapshot`
-/// in `morphing_text.dart`) to let an interrupted transition continue from
+/// same mechanism `Morph` uses internally (see `_InterpolatedSnapshot`
+/// in `morph.dart`) to let an interrupted transition continue from
 /// its actual mid-flight shape.
 class _SnapshotSource extends MorphSource {
   const _SnapshotSource(this._morph, this._t);
@@ -861,7 +861,7 @@ void main() {
       test('a mid-flight snapshot seeds a brand-new TextMorph that '
           'continues from the actual interpolated shape, not from either '
           "of the original morph's own endpoints (the mechanism "
-          'MorphingText relies on to avoid a visual snap when a transition '
+          'Morph relies on to avoid a visual snap when a transition '
           'is interrupted)', () {
         final TextMorph original = TextMorph(
           font: font,

@@ -5,7 +5,7 @@ import 'package:text_morph_flutter/src/morph_options.dart';
 void main() {
   group('MorphOptions', () {
     test('two separately-constructed instances with identical field values '
-        'are equal, so MorphingText can detect an unchanged options set '
+        'are equal, so Morph can detect an unchanged options set '
         'across rebuilds even when it is rebuilt inline every time (e.g. '
         'from slider-driven state that can never be const)', () {
       MorphOptions build() => const MorphOptions(

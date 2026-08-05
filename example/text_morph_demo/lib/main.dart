@@ -281,7 +281,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   final _beforeTextController = TextEditingController(text: 'Hello');
   final _afterTextController = TextEditingController(text: 'World');
   bool _colorMorphPlaying = false;
-  // Forces MorphingText's duration to zero for one update — see
+  // Forces Morph's duration to zero for one update — see
   // _playBeforeAfterDemo: switching to "before" should snap instantly, only
   // the "before" -> "after" step should actually morph.
   bool _snappingToBefore = false;
@@ -765,7 +765,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
                 ),
                 child: font == null
                     ? const Center(child: CircularProgressIndicator())
-                    : MorphingText(
+                    : Morph(
                         font: font,
                         target: _selectedPresetIndex != null
                             ? _presets[_selectedPresetIndex!].build(font)
@@ -812,7 +812,7 @@ const List<Color> _swatchPalette = [
 ];
 
 /// A labeled row of tappable color swatches — tapping one calls [onSelected]
-/// with that color, letting [MorphingText.color]/[strokeColor] morph
+/// with that color, letting [Morph.color]/[strokeColor] morph
 /// smoothly to it. `null` [onSelected] greys the row out and disables
 /// tapping (used while the stroke toggle is off).
 class _ColorSwatchRow extends StatelessWidget {

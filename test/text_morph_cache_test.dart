@@ -24,16 +24,34 @@ void main() {
     test('reuses a cached PathMorph for a repeated glyph-pair transition', () {
       final MorphCache cache = MorphCache();
 
-      TextMorph(font: font, from: 'a', to: 'b', fontSize: _fontSize, cache: cache);
+      TextMorph(
+        font: font,
+        from: 'a',
+        to: 'b',
+        fontSize: _fontSize,
+        cache: cache,
+      );
       expect(cache.size, 1);
 
       // Same "a" -> "b" transition again — should hit the cache instead of
       // building a second PathMorph.
-      TextMorph(font: font, from: 'a', to: 'b', fontSize: _fontSize, cache: cache);
+      TextMorph(
+        font: font,
+        from: 'a',
+        to: 'b',
+        fontSize: _fontSize,
+        cache: cache,
+      );
       expect(cache.size, 1);
 
       // A different glyph pair adds a new entry.
-      TextMorph(font: font, from: 'c', to: 'd', fontSize: _fontSize, cache: cache);
+      TextMorph(
+        font: font,
+        from: 'c',
+        to: 'd',
+        fontSize: _fontSize,
+        cache: cache,
+      );
       expect(cache.size, 2);
     });
 
@@ -71,7 +89,13 @@ void main() {
 
     test('keys on MorphOptions fields, not just the glyph pair', () {
       final MorphCache cache = MorphCache();
-      TextMorph(font: font, from: 'a', to: 'b', fontSize: _fontSize, cache: cache);
+      TextMorph(
+        font: font,
+        from: 'a',
+        to: 'b',
+        fontSize: _fontSize,
+        cache: cache,
+      );
       expect(cache.size, 1);
 
       // Same glyph pair, but a different holeAreaRatioThreshold — a
@@ -90,7 +114,13 @@ void main() {
 
     test('keys on fontSize, not just the glyph pair', () {
       final MorphCache cache = MorphCache();
-      TextMorph(font: font, from: 'a', to: 'b', fontSize: _fontSize, cache: cache);
+      TextMorph(
+        font: font,
+        from: 'a',
+        to: 'b',
+        fontSize: _fontSize,
+        cache: cache,
+      );
       TextMorph(
         font: font,
         from: 'a',

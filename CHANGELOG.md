@@ -17,7 +17,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   for exactly what it does and doesn't cover. Previously `TextSource` had
   no way to render right-to-left content correctly at all; glyph order
   always followed the font's literal left-to-right advance widths.
-- `MorphingText` now honors the platform's "reduce motion" accessibility
+- `Morph` now honors the platform's "reduce motion" accessibility
   setting (`MediaQuery.disableAnimations`): a `target`/`color`/`stroke`
   change still completes, but in a single frame instead of animating over
   `duration` — the same way Flutter's own route transitions shorten under
@@ -29,18 +29,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   screen reader user with no announcement at all for a `target` that
   resolves to a bare shape (e.g. an icon).
 - Initial experiment: `TextMorph` / `GlyphMorph` shape interpolation and the
-  `MorphingText` widget, built on `glyph_path` + `glyph_path_flutter`.
+  `Morph` widget, built on `glyph_path` + `glyph_path_flutter`.
 - `PathMorph.contoursAt` and `TextMorph.currentGlyphsAt`, letting an
   in-progress morph's exact current shape be snapshotted and reused as a new
   `MorphSource`.
 - `MorphOptions` value equality (`==`/`hashCode`).
-- `MorphingText.paintBuilder`, an optional `Paint Function(Rect bounds)` hook
+- `Morph.paintBuilder`, an optional `Paint Function(Rect bounds)` hook
   so callers can opt into gradients, strokes, or shadows instead of only a
   flat `color` fill.
-- `MorphingText` now respects the ambient `MediaQuery.textScaler`, the same
+- `Morph` now respects the ambient `MediaQuery.textScaler`, the same
   way `Text` does, instead of only ever rendering at the literal `fontSize`
   passed in.
-- `MorphingText.announceChanges`, an opt-in flag that sets
+- `Morph.announceChanges`, an opt-in flag that sets
   `Semantics.liveRegion` so a `target` change occurring off-focus (e.g. a
   live search preview) is still announced to screen readers.
 - `PathMorph.matchedShapeDissimilarity` and
@@ -53,16 +53,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `dissimilarityThreshold` — see its doc comment for why enabling it
   indiscriminately would cross-fade many ordinary same-script letter pairs
   this package exists to shape-morph directly.
-- `MorphingText.color` now morphs from whatever color was previously
+- `Morph.color` now morphs from whatever color was previously
   displayed whenever it changes, over the same `duration`/timeline as the
   shape morph, instead of snapping instantly — including continuing
   correctly from the actual on-screen color if a new color change
   interrupts one already in flight.
-- `MorphingText.strokeColor`/`strokeWidth`, an opt-in stroke drawn on top of
+- `Morph.strokeColor`/`strokeWidth`, an opt-in stroke drawn on top of
   the fill that morphs the same way `color` does — including fading
   smoothly in/out when `strokeColor` changes to/from `null` rather than
   popping.
-- `MorphingText.strokePaintBuilder`, the stroke counterpart to
+- `Morph.strokePaintBuilder`, the stroke counterpart to
   `paintBuilder`.
 - `TextMorph.between`'s `fromFontSize` parameter, letting `from` resolve at a
   different size than `to` so a transition can animate a size change
@@ -74,10 +74,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `MorphOptions` — aimed at high-churn/high-character-count content like a
   dashboard numeric ticker (the same digit-to-digit transitions recur every
   tick) or a search-suggestion list (the same candidate substrings recur as
-  a query is edited back and forth). Pass one to `MorphingText.cache` or
+  a query is edited back and forth). Pass one to `Morph.cache` or
   `TextMorph.between`'s new `cache` parameter; `null` (the default) never
   caches, matching prior behavior exactly.
-- `MorphingText.textAlign`, horizontal alignment
+- `Morph.textAlign`, horizontal alignment
   (`left`/`right`/`center`/`start`/`end`/`justify`). `start`/`end` resolve
   against the ambient `Directionality`; `justify` falls back to `start`,
   matching how `Text` itself treats a single (i.e. last) line. Defaults to
@@ -90,22 +90,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   caching pipeline as single-line text: a glyph moving between lines across
   a transition (an explicit reflow, or a `maxWidth`/line-count change) is
   just an ordinary position lerp, the same as a horizontal reflow already
-  was. `MorphingText.textAlign` now also controls inter-line alignment for
+  was. `Morph.textAlign` now also controls inter-line alignment for
   multi-line content, in addition to its existing whole-block box-placement
   role. `TextMorph.heightAt` reports the current block height (mirroring
   the existing `widthAt`) for vertical centering.
 
 ### Fixed
 
-- `MorphingText` now reacts to `fontSize`/`font` changes even when `target`
+- `Morph` now reacts to `fontSize`/`font` changes even when `target`
   itself doesn't change, instead of staying frozen at the previous size/font
   until the next real transition.
-- Interrupting an in-progress `MorphingText` transition — a new `target`, or
+- Interrupting an in-progress `Morph` transition — a new `target`, or
   a `style`/`stagger`/`options`/`fontSize`/`font` change that lands before
   the current transition finishes — now continues smoothly from the actual
   on-screen shape instead of snapping to whichever endpoint was already
   fully resolved.
-- `MorphingText` no longer discards an in-progress transition just because a
+- `Morph` no longer discards an in-progress transition just because a
   freshly-constructed (but value-equal) `MorphOptions` instance landed
   mid-flight — `MorphOptions` previously had no `==`, so every such instance
   compared unequal to the last one and forced a snap to the destination
@@ -152,7 +152,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- `MorphingText.paintBuilder` now takes `(Rect bounds, double t)` instead of
+- `Morph.paintBuilder` now takes `(Rect bounds, double t)` instead of
   just `(Rect bounds)`, so a caller building its own paint (e.g. a
   gradient's stops) can morph it in step with the shape the same way `color`
   now does.

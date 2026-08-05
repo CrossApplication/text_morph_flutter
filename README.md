@@ -1,6 +1,6 @@
 # text_morph_flutter
 
-Shape-level text morphing for Flutter: instead of cross-fading, `MorphingText`
+Shape-level text morphing for Flutter: instead of cross-fading, `Morph`
 animates one string's glyph *outlines* into another's (or into an arbitrary
 vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
 
@@ -85,7 +85,7 @@ class _ExampleState extends State<Example> {
       child: SizedBox(
         width: 300,
         height: 120,
-        child: MorphingText(
+        child: Morph(
           font: widget.font,
           target: TextSource(font: widget.font, text: _text),
           fontSize: 64,
@@ -101,7 +101,7 @@ asset's bytes via `Font.parse`) and reuse it; see `glyph_path`'s own docs for
 details on loading fonts.
 
 Changing `target` (here, via `setState`) triggers the morph animation
-automatically — `MorphingText` diffs the new `target` against what's
+automatically — `Morph` diffs the new `target` against what's
 currently displayed and animates between them.
 
 ## Key concepts
@@ -128,9 +128,9 @@ currently displayed and animates between them.
   didn't exist. See [MorphOptions reference](#morphoptions-reference) below
   for what each one does.
 - **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
-  engine `MorphingText` is built on, exported for callers who want to drive
+  engine `Morph` is built on, exported for callers who want to drive
   their own `CustomPainter` instead of using the widget directly.
-- **`MorphingText.textAlign`** — horizontal alignment
+- **`Morph.textAlign`** — horizontal alignment
   (`left`/`right`/`center`; `start`/`end` resolve against the ambient
   `Directionality`, and `justify` falls back to `start`, matching how `Text`
   itself treats a single/last line). For multi-line `TextSource` content,
@@ -139,7 +139,7 @@ currently displayed and animates between them.
   placed in the box.
 - **`MorphCache`** — an opt-in, `cacherine`-backed cache for `PathMorph`'s
   most expensive per-transition work (contour pairing/alignment). Pass one
-  instance to `MorphingText.cache` (or `TextMorph.between`'s `cache`
+  instance to `Morph.cache` (or `TextMorph.between`'s `cache`
   parameter) when your content replays the same glyph-pair transitions
   often — a dashboard numeric ticker (the same digit-to-digit transitions
   recur every tick) or a search-suggestion list (the same candidate
@@ -191,7 +191,7 @@ shape morphing).
 ## Known limitations
 
 - **LTR text order only, plus opt-in mirroring for pure RTL scripts.**
-  `MorphingText` supports multiple lines (`\n` and `maxWidth` word-wrap via
+  `Morph` supports multiple lines (`\n` and `maxWidth` word-wrap via
   `TextSource`) and `left`/`right`/`center`/`start`/`end`/`justify` alignment
   via `textAlign`. Glyph order still always follows the font's left-to-right
   advance widths by default, but `TextSource.rtlScript` opts a line into
@@ -208,7 +208,7 @@ shape morphing).
   the contextual substitution or mark attachment those scripts need). Fully
   general bidi/shaping text needs a different widget built around the same
   `TextMorph`/`PathMorph` geometry layer.
-- **Accessibility.** `MorphingText` exposes its current `target`'s text as a
+- **Accessibility.** `Morph` exposes its current `target`'s text as a
   `Semantics` label (so a screen reader reads the string, same as it would
   for equivalent plain text — a `ShapeSource` target has no natural text of
   its own, but can supply one explicitly via its `semanticLabel`

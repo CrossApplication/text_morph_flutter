@@ -41,7 +41,7 @@ void main() {
 
   group('TextSource', () {
     test('two separately-constructed TextSources with the same font and '
-        'text are equal, so MorphingText can detect an unchanged target '
+        'text are equal, so Morph can detect an unchanged target '
         'across rebuilds even when it is rebuilt inline every time', () {
       expect(
         TextSource(font: font, text: 'Hello'),
@@ -54,7 +54,7 @@ void main() {
       );
     });
 
-    test('semanticLabel exposes the source text for MorphingText\'s '
+    test('semanticLabel exposes the source text for Morph\'s '
         'Semantics wrapper', () {
       expect(TextSource(font: font, text: 'Hello').semanticLabel, 'Hello');
     });
@@ -140,7 +140,10 @@ void main() {
         _fontSize,
         textAlign: TextAlign.left,
       );
-      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'D(C)BA');
+      expect(
+        elements.map((GlyphPathResult g) => g.sourceText).join(),
+        'D(C)BA',
+      );
     });
 
     test('rtlScript mirrors each line independently, leaving explicit \\n '

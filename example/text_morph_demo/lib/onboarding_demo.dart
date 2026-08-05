@@ -21,9 +21,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // `glyph_path` exports its own `TextAlign` (left/center/right only); hidden
-// here so the unqualified name resolves to `MorphingText.textAlign`'s
+// here so the unqualified name resolves to `Morph.textAlign`'s
 // Flutter `TextAlign` instead of an ambiguous-import error — see
-// `morphing_text.dart`'s own imports for the same workaround.
+// `morph.dart`'s own imports for the same workaround.
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
@@ -182,7 +182,7 @@ class _OnboardingDemoPageState extends State<OnboardingDemoPage> {
                   child: Center(
                     child: activeFont == null
                         ? const CircularProgressIndicator(color: Colors.white70)
-                        : MorphingText(
+                        : Morph(
                             font: activeFont,
                             target: TextSource(
                               font: activeFont,
@@ -249,7 +249,7 @@ class _GlassIconButton extends StatelessWidget {
 /// A page indicator whose active dot elongates into a pill and takes on
 /// [activeColor] — a step up from plain equal-size dots, and one more place
 /// this demo's color morph shows up (the indicator tracks the same accent
-/// [MorphingText.color] is animating to).
+/// [Morph.color] is animating to).
 class _WormIndicator extends StatelessWidget {
   const _WormIndicator({
     required this.count,

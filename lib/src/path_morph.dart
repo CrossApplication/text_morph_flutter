@@ -189,7 +189,7 @@ class PathMorph {
   /// Used to snapshot an in-progress morph's exact current shape as the
   /// starting point for a *new* [PathMorph], so an interrupted transition
   /// can continue from what's actually on screen instead of snapping to
-  /// whichever endpoint was already fully resolved (see `MorphingText`'s
+  /// whichever endpoint was already fully resolved (see `Morph`'s
   /// interrupted-transition handling). The snapshot's solid/hole roles get
   /// re-derived from scratch by the new [PathMorph]'s own [_classifyHoles]
   /// call, which works the same way for this list as for any other pool of

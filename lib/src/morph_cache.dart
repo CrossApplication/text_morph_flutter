@@ -22,7 +22,7 @@ import 'path_morph.dart';
 /// isolate — so no `Future`-based cache (and its lock overhead) is needed.
 ///
 /// Construct one instance and reuse it across every [TextMorph.between] /
-/// [MorphingText] call you want cache hits to span — typically a field on
+/// [Morph] call you want cache hits to span — typically a field on
 /// whichever widget/state owns the ticker or suggestion list — the same way
 /// a `glyph_path` `Font` is parsed once and reused rather than re-parsed per
 /// frame. A fresh [MorphCache] built on every call never accumulates hits

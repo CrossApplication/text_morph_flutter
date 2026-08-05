@@ -22,8 +22,8 @@
 /// loop (into, then back out of, the burst) bracket it as a distinct
 /// flourish rather than scattering color changes across every step, the way
 /// a real logo lockup keeps one brand treatment for its mark and wordmark.
-/// Both palettes are painted via [MorphingText.paintBuilder] instead of the
-/// plain [MorphingText.color] the other demos use: a [LinearGradient]
+/// Both palettes are painted via [Morph.paintBuilder] instead of the
+/// plain [Morph.color] the other demos use: a [LinearGradient]
 /// shader, lerped stop-by-stop between the outgoing and incoming palette
 /// using the same progress `t` driving the shape morph, so the gradient
 /// itself morphs in step with the geometry rather than snapping.
@@ -40,7 +40,7 @@
 /// [ShapeSource.fromPath] samples every one of them into its own contour, so
 /// they morph as one element without needing a `Path.combine` union.
 ///
-/// A translucent white [MorphingText.strokeColor] rims every phase's
+/// A translucent white [Morph.strokeColor] rims every phase's
 /// silhouette — cheap on top of [paintBuilder]'s fill (a separate field, not
 /// overridden by it) and, for the mark specifically, given clear space to
 /// actually show by fitting it inside a [ShapeSource.sourceBounds] padded
@@ -65,9 +65,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // `glyph_path` exports its own `TextAlign` (left/center/right only); hidden
-// here so the unqualified name resolves to `MorphingText.textAlign`'s
+// here so the unqualified name resolves to `Morph.textAlign`'s
 // Flutter `TextAlign` instead of an ambiguous-import error — see
-// `morphing_text.dart`'s own imports for the same workaround.
+// `morph.dart`'s own imports for the same workaround.
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
@@ -110,10 +110,9 @@ Path _star(
   final Path path = Path();
   for (int i = 0; i < points * 2; i++) {
     final double r = i.isEven ? radius : radius * innerRatio;
-    final Offset p = center + Offset.fromDirection(
-      i * math.pi / points - math.pi / 2 + rotation,
-      r,
-    );
+    final Offset p =
+        center +
+        Offset.fromDirection(i * math.pi / points - math.pi / 2 + rotation, r);
     if (i == 0) {
       path.moveTo(p.dx, p.dy);
     } else {
@@ -127,10 +126,12 @@ Path _star(
 Path _triangle(Offset center, double radius, {double rotation = 0}) {
   final Path path = Path();
   for (int i = 0; i < 3; i++) {
-    final Offset p = center + Offset.fromDirection(
-      i * 2 * math.pi / 3 - math.pi / 2 + rotation,
-      radius,
-    );
+    final Offset p =
+        center +
+        Offset.fromDirection(
+          i * 2 * math.pi / 3 - math.pi / 2 + rotation,
+          radius,
+        );
     if (i == 0) {
       path.moveTo(p.dx, p.dy);
     } else {
@@ -271,7 +272,16 @@ ShapeSource _buildShapeCloud() {
   const int primaryCount = 10;
   const double primaryMaxRadius = 100;
   const List<double> primarySizes = <double>[
-    40, 8, 34, 6, 44, 9, 22, 5, 30, 12,
+    40,
+    8,
+    34,
+    6,
+    44,
+    9,
+    22,
+    5,
+    30,
+    12,
   ];
   for (int i = 0; i < primaryCount; i++) {
     // Golden-angle stepping (~137.5°) spreads the shapes evenly around the
@@ -372,7 +382,7 @@ class _AppLogoDemoPageState extends State<AppLogoDemoPage>
   int _phaseIndex = 0;
   // Tracks the phase being morphed *from*, so the gradient in [_paintBuilder]
   // can lerp stop-by-stop between the outgoing and incoming palette — the
-  // same before/after bookkeeping `MorphingText.color` does internally,
+  // same before/after bookkeeping `Morph.color` does internally,
   // reimplemented here since `paintBuilder` opts out of that built-in lerp.
   _Phase _previousPhase = _Phase.logo;
   bool _playing = true;
@@ -381,12 +391,11 @@ class _AppLogoDemoPageState extends State<AppLogoDemoPage>
   // segmented progress track across the top — the same
   // countdown-doubles-as-timer approach `quote_carousel_demo.dart` uses,
   // rather than a separate `Timer` the UI has no visibility into.
-  late final AnimationController _progress = AnimationController(
-    vsync: this,
-    duration: _phaseSpecs[_order[0]]!.hold,
-  )..addStatusListener((AnimationStatus status) {
-    if (status == AnimationStatus.completed) _advance();
-  });
+  late final AnimationController _progress =
+      AnimationController(vsync: this, duration: _phaseSpecs[_order[0]]!.hold)
+        ..addStatusListener((AnimationStatus status) {
+          if (status == AnimationStatus.completed) _advance();
+        });
 
   _Phase get _phase => _order[_phaseIndex];
 
@@ -421,7 +430,7 @@ class _AppLogoDemoPageState extends State<AppLogoDemoPage>
 
   /// Builds the glyph fill: a [LinearGradient], its stops lerped between the
   /// outgoing phase's palette and the incoming one using the same progress
-  /// `t` [MorphingText] uses for the shape morph, so the gradient settles
+  /// `t` [Morph] uses for the shape morph, so the gradient settles
   /// into place exactly when the shape does.
   Paint _paintBuilder(Rect bounds, double t) {
     final List<Color> from = _paletteFor(_previousPhase);
@@ -557,7 +566,7 @@ class _AppLogoDemoPageState extends State<AppLogoDemoPage>
                           : SizedBox(
                               width: double.infinity,
                               height: 240,
-                              child: MorphingText(
+                              child: Morph(
                                 font: font,
                                 target: _targetFor(_phase, font),
                                 fontSize: spec.fontSize,

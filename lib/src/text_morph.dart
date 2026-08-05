@@ -81,7 +81,7 @@ class CrossFadeGlyph {
 /// just an ordinary (x, y) position lerp, the same as a horizontal reflow
 /// already was before multi-line existed. [widthAt] and [heightAt] report
 /// the whole block's self-centered horizontal/vertical extent for
-/// [MorphingText] to place within its box.
+/// [Morph] to place within its box.
 ///
 /// ### Performance
 ///
@@ -442,7 +442,7 @@ class TextMorph {
   /// The interpolated line width at `t` — `lerp(fromWidth, toWidth, t)`,
   /// where `fromWidth`/`toWidth` are how wide `from`/`to` render at their own
   /// font size. [pathAt]/[frameAt] always center their result around `x =
-  /// 0` regardless of alignment; this is what [MorphingText] reads to place
+  /// 0` regardless of alignment; this is what [Morph] reads to place
   /// that centered result within its box under a non-center [TextAlign].
   double widthAt(double t) => _lerp(_fromWidth, _toWidth, t);
 
@@ -452,7 +452,7 @@ class TextMorph {
   /// descender/line-count-based height of however many lines it renders).
   /// [pathAt]/[frameAt] always keep the first line's baseline at `y = 0`
   /// (never re-centering vertically the way they self-center horizontally
-  /// around `x = 0`); this is what [MorphingText] reads to center that
+  /// around `x = 0`); this is what [Morph] reads to center that
   /// content vertically within its box.
   double heightAt(double t) => _lerp(_fromHeight, _toHeight, t);
 
@@ -612,7 +612,7 @@ class TextMorph {
   /// to `fontSize`/`font`/`style`/`stagger`/`options` that arrives before
   /// the current one finishes) can continue from its actual mid-flight
   /// shape instead of snapping to whichever endpoint was already fully
-  /// resolved — see `MorphingText`'s interrupted-transition handling.
+  /// resolved — see `Morph`'s interrupted-transition handling.
   ///
   /// Doesn't reflect [MorphOptions.idlePulseAmount]'s breathing scale (a
   /// pure render-time effect applied in [pathAt]/[frameAt], never baked

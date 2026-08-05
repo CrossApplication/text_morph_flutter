@@ -1,5 +1,6 @@
-/// A [Text]-like widget that morphs its glyph outlines when its text
-/// changes.
+/// A widget that morphs its glyph outlines from whatever it was previously
+/// displaying to a new [MorphSource] — a piece of text, an arbitrary shape,
+/// or one changing into the other — whenever [Morph.target] changes.
 library;
 
 import 'package:flutter/material.dart';
@@ -30,14 +31,14 @@ import 'text_morph.dart';
 ///
 /// Sizes itself to fill whatever space its parent gives it (like
 /// [CustomPaint]) — wrap it in a [SizedBox] or similar to control its size.
-class MorphingText extends StatefulWidget {
-  /// Creates a [MorphingText] displaying [target] at [fontSize].
+class Morph extends StatefulWidget {
+  /// Creates a [Morph] displaying [target] at [fontSize].
   ///
   /// [font] provides the reference line metrics (ascender/descender) used
   /// to position whatever is currently displayed — including a [target]
   /// that's a [ShapeSource] rather than text — so switching between text
   /// and shapes keeps a consistent baseline.
-  const MorphingText({
+  const Morph({
     super.key,
     required this.font,
     required this.target,
@@ -96,7 +97,7 @@ class MorphingText extends StatefulWidget {
   ///
   /// Lets a caller opt into anything a plain [Paint] can express —
   /// gradients via a [Shader], shadows — instead of only a single flat fill
-  /// color, without [MorphingText] needing a dedicated field for each. A
+  /// color, without [Morph] needing a dedicated field for each. A
   /// cross-fading glyph's fade progress is applied by compositing through a
   /// translucent layer around whatever [Paint] this builds, so arbitrary
   /// paints (not just solid colors) fade correctly.
@@ -174,11 +175,10 @@ class MorphingText extends StatefulWidget {
   final TextAlign textAlign;
 
   @override
-  State<MorphingText> createState() => _MorphingTextState();
+  State<Morph> createState() => _MorphState();
 }
 
-class _MorphingTextState extends State<MorphingText>
-    with SingleTickerProviderStateMixin {
+class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late CurvedAnimation _curved;
   late TextMorph _morph;
@@ -230,9 +230,11 @@ class _MorphingTextState extends State<MorphingText>
   // "reduce motion" setting (iOS Reduce Motion, Android Remove animations,
   // a desktop OS equivalent, or a test/`MediaQuery` override), read fresh
   // each time a transition is about to start rather than cached, since it
-  // can change at runtime independently of any `MorphingText` field.
+  // can change at runtime independently of any `Morph` field.
   Duration _resolvedDuration(BuildContext context) =>
-      MediaQuery.of(context).disableAnimations ? Duration.zero : widget.duration;
+      MediaQuery.of(context).disableAnimations
+      ? Duration.zero
+      : widget.duration;
 
   @override
   void initState() {
@@ -295,7 +297,7 @@ class _MorphingTextState extends State<MorphingText>
   void didChangeDependencies() {
     super.didChangeDependencies();
     // Catches a system/ambient text-scale or `Directionality` change on its
-    // own — one that doesn't touch any `MorphingText` field, so
+    // own — one that doesn't touch any `Morph` field, so
     // `didUpdateWidget` never runs — the same way `didUpdateWidget` below
     // catches every other input this widget's geometry depends on. A no-op
     // whenever neither resolved value has actually moved, including right
@@ -318,7 +320,7 @@ class _MorphingTextState extends State<MorphingText>
   }
 
   @override
-  void didUpdateWidget(covariant MorphingText oldWidget) {
+  void didUpdateWidget(covariant Morph oldWidget) {
     super.didUpdateWidget(oldWidget);
     final bool targetChanged = widget.target != _displayedTarget;
     final double resolvedFontSize = _resolvedFontSize(context);
@@ -470,7 +472,7 @@ class _MorphingTextState extends State<MorphingText>
 
   @override
   Widget build(BuildContext context) {
-    // `MorphingText` paints pure vector geometry via `CustomPaint`, which
+    // `Morph` paints pure vector geometry via `CustomPaint`, which
     // contributes nothing to the semantics tree on its own — a screen
     // reader would see this string-shaped widget as empty space. `target`'s
     // own label (e.g. a `TextSource`'s string; `null` for a `ShapeSource`,
@@ -485,7 +487,7 @@ class _MorphingTextState extends State<MorphingText>
           final double t = _curved.value;
           return CustomPaint(
             size: Size.infinite,
-            painter: _MorphingTextPainter(
+            painter: _MorphPainter(
               morph: _morph,
               t: t,
               fromColor: _fromColor,
@@ -513,7 +515,7 @@ class _MorphingTextState extends State<MorphingText>
 /// Resolves [align] against [direction] into where the morph's own
 /// horizontal center should land within its box, as a fraction of the
 /// leftover space (`0` = flush left, `0.5` = centered, `1` = flush right) —
-/// see `_MorphingTextPainter.paint` for how this combines with the morph's
+/// see `_MorphPainter.paint` for how this combines with the morph's
 /// current width.
 double _resolveAlignFraction(TextAlign align, TextDirection direction) {
   switch (align) {
@@ -537,7 +539,7 @@ double _resolveAlignFraction(TextAlign align, TextDirection direction) {
 /// [MorphSource.resolveElements]) — the same reduction [_resolveAlignFraction]
 /// already does for box placement, just kept separate since it feeds
 /// geometry construction rather than paint-time placement (see
-/// `_MorphingTextState._rebuildFor`). `justify` falls back to `start`'s
+/// `_MorphState._rebuildFor`). `justify` falls back to `start`'s
 /// resolved side, matching [_resolveAlignFraction] and how [Text] itself
 /// treats a single (i.e. last) line under `justify`.
 gp.TextAlign _resolveLineAlign(TextAlign align, TextDirection direction) {
@@ -560,8 +562,8 @@ gp.TextAlign _resolveLineAlign(TextAlign align, TextDirection direction) {
   }
 }
 
-class _MorphingTextPainter extends CustomPainter {
-  const _MorphingTextPainter({
+class _MorphPainter extends CustomPainter {
+  const _MorphPainter({
     required this.morph,
     required this.t,
     required this.fromColor,
@@ -702,7 +704,7 @@ class _MorphingTextPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MorphingTextPainter oldDelegate) =>
+  bool shouldRepaint(covariant _MorphPainter oldDelegate) =>
       oldDelegate.morph != morph ||
       oldDelegate.t != t ||
       oldDelegate.fromColor != fromColor ||
@@ -728,7 +730,7 @@ class _InterpolatedSnapshot extends MorphSource {
   final TextMorph _morph;
   final double _t;
   // The fontSize `_morph`'s own geometry is baked in — see
-  // `_MorphingTextState._morphFontSize`.
+  // `_MorphState._morphFontSize`.
   final double _fontSize;
 
   @override
@@ -743,7 +745,7 @@ class _InterpolatedSnapshot extends MorphSource {
     final List<GlyphPathResult> glyphs = _morph.currentGlyphsAt(_t);
     if (fontSize == _fontSize) return glyphs;
     // `fontSize` differs from the size this snapshot's geometry was baked
-    // at — e.g. `MorphingText.fontSize` changed in the very same widget
+    // at — e.g. `Morph.fontSize` changed in the very same widget
     // update that triggered this interruption. Rescale uniformly about the
     // origin so it drops in at the same relative size the rest of
     // `TextMorph.between`'s pipeline expects, the same way `ShapeSource`

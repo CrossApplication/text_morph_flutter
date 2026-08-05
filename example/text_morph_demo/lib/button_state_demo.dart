@@ -10,7 +10,7 @@
 /// from making it earn its keep: every editable quantity stepper drives a
 /// real price recalculation, and every price in the order summary (each
 /// line item, the subtotal, the total, and the Pay button's own label) is
-/// itself a [MorphingText] that shape-morphs digit-by-digit as the number
+/// itself a [Morph] that shape-morphs digit-by-digit as the number
 /// changes — the same mechanism a spreadsheet-style live total would need,
 /// applied to something a checkout screen actually does. [GlyphAlignment]'s
 /// default `diff` pairs identical digits (and the `$`/`.` separators) in
@@ -67,7 +67,11 @@ ShapeSource _buildCheckmark() {
 final ShapeSource _checkmark = _buildCheckmark();
 
 class _OrderItem {
-  const _OrderItem({required this.icon, required this.name, required this.price});
+  const _OrderItem({
+    required this.icon,
+    required this.name,
+    required this.price,
+  });
 
   final IconData icon;
   final String name;
@@ -168,10 +172,13 @@ class _ButtonStateDemoPageState extends State<ButtonStateDemoPage> {
       }
     });
     if (_step == _ButtonStep.done) {
-      _bannerTimer = Timer(_morphDuration + const Duration(milliseconds: 100), () {
-        if (!mounted) return;
-        setState(() => _showBanner = true);
-      });
+      _bannerTimer = Timer(
+        _morphDuration + const Duration(milliseconds: 100),
+        () {
+          if (!mounted) return;
+          setState(() => _showBanner = true);
+        },
+      );
     }
     _scheduleNext();
   }
@@ -322,7 +329,7 @@ class _ButtonStateDemoPageState extends State<ButtonStateDemoPage> {
                               ),
                             ],
                           ),
-                          child: MorphingText(
+                          child: Morph(
                             font: font,
                             target: _targetFor(font),
                             fontSize: 22,
@@ -409,7 +416,12 @@ class _OrderSummaryCard extends StatelessWidget {
           const SizedBox(height: 6),
           _SummaryLine(font: font, label: 'Shipping', value: _shipping),
           Divider(color: Colors.grey.shade200, height: 24),
-          _SummaryLine(font: font, label: 'Total', value: total, emphasize: true),
+          _SummaryLine(
+            font: font,
+            label: 'Total',
+            value: total,
+            emphasize: true,
+          ),
         ],
       ),
     );
@@ -462,7 +474,7 @@ class _ItemRow extends StatelessWidget {
         SizedBox(
           width: 64,
           height: 18,
-          child: MorphingText(
+          child: Morph(
             font: font,
             target: TextSource(font: font, text: _money(item.price * quantity)),
             fontSize: 14,
@@ -478,7 +490,7 @@ class _ItemRow extends StatelessWidget {
 
 /// A real quantity stepper (not just decoration): tapping `-`/`+` actually
 /// changes how many of this item are in the order, which in turn drives the
-/// line total, subtotal, and grand total — each a [MorphingText] — to
+/// line total, subtotal, and grand total — each a [Morph] — to
 /// shape-morph to their new value. The quantity digit itself also morphs,
 /// so even this small control demonstrates the same mechanism at its
 /// smallest scale.
@@ -515,7 +527,7 @@ class _QuantityStepper extends StatelessWidget {
           SizedBox(
             width: 18,
             height: 18,
-            child: MorphingText(
+            child: Morph(
               font: font,
               target: TextSource(font: font, text: '$quantity'),
               fontSize: 13,
@@ -589,7 +601,7 @@ class _SummaryLine extends StatelessWidget {
         SizedBox(
           width: 80,
           height: emphasize ? 20 : 18,
-          child: MorphingText(
+          child: Morph(
             font: font,
             target: TextSource(font: font, text: _money(value)),
             fontSize: emphasize ? 16 : 14,

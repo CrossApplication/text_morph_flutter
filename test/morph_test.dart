@@ -34,19 +34,19 @@ void main() {
     font = Font.parse(bytes);
   });
 
-  // Reaches the private `_MorphingTextPainter`'s public-named fields via
+  // Reaches the private `_MorphPainter`'s public-named fields via
   // dynamic dispatch: its *class* name isn't accessible outside
-  // `morphing_text.dart`, but Dart privacy is per-identifier rather than
+  // `morph.dart`, but Dart privacy is per-identifier rather than
   // per-class, so a public-named field on a privately-named class is still
   // reachable this way. This lets these tests assert on the exact
-  // `TextMorph`/`t` `MorphingText` is about to paint, entirely
+  // `TextMorph`/`t` `Morph` is about to paint, entirely
   // synchronously — deliberately avoiding
   // `RenderRepaintBoundary.toImage()` (rasterization via the engine), which
   // does not reliably complete inside a widget test in this environment.
   _Frame currentFrame(WidgetTester tester) {
     final CustomPaint customPaint = tester.widget(
       find.descendant(
-        of: find.byType(MorphingText),
+        of: find.byType(Morph),
         matching: find.byType(CustomPaint),
       ),
     );
@@ -113,7 +113,7 @@ void main() {
     TextAlign textAlign = TextAlign.center,
     TextDirection? textDirection,
   }) {
-    Widget child = MorphingText(
+    Widget child = Morph(
       font: font_ ?? font,
       target: target,
       fontSize: fontSize,
@@ -143,7 +143,7 @@ void main() {
     return MaterialApp(home: SizedBox(width: 400, height: 400, child: child));
   }
 
-  group('MorphingText', () {
+  group('Morph', () {
     testWidgets(
       'a fontSize-only change (no target change) updates the displayed '
       'geometry instead of staying frozen at the old size (regression: '
@@ -583,7 +583,7 @@ void main() {
         final dynamic painter = tester
             .widget<CustomPaint>(
               find.descendant(
-                of: find.byType(MorphingText),
+                of: find.byType(Morph),
                 matching: find.byType(CustomPaint),
               ),
             )
@@ -776,7 +776,7 @@ void main() {
         final dynamic painter = tester
             .widget<CustomPaint>(
               find.descendant(
-                of: find.byType(MorphingText),
+                of: find.byType(Morph),
                 matching: find.byType(CustomPaint),
               ),
             )
@@ -804,9 +804,7 @@ void main() {
           await tester.pumpWidget(buildApp(target: shape));
           await tester.pump();
 
-          final SemanticsNode node = tester.getSemantics(
-            find.byType(MorphingText),
-          );
+          final SemanticsNode node = tester.getSemantics(find.byType(Morph));
           expect(node.label, isEmpty);
 
           handle.dispose();

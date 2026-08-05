@@ -1,6 +1,6 @@
 /// A card cycling through short multi-line quotes — the one demo built
 /// specifically to show off multi-line `TextSource` content (explicit `\n`
-/// line breaks) together with `MorphingText.textAlign`, including a line
+/// line breaks) together with `Morph.textAlign`, including a line
 /// count change (2 lines -> 3 lines) reflowing as an ordinary position lerp
 /// rather than anything special-cased.
 ///
@@ -11,7 +11,7 @@
 /// particular gives a *calm*, continuous signal that something is about to
 /// change, deliberately unlike a flash or blink that would compete with the
 /// morph itself for attention. Each quote also carries its own accent
-/// color, so switching quotes exercises `MorphingText.color`'s own morph
+/// color, so switching quotes exercises `Morph.color`'s own morph
 /// (see its doc comment) on both the quote and its attribution line, not
 /// just the shape morph on the quote's glyphs.
 library;
@@ -21,9 +21,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // `glyph_path` exports its own `TextAlign` (left/center/right only); hidden
-// here so the unqualified name resolves to `MorphingText.textAlign`'s
+// here so the unqualified name resolves to `Morph.textAlign`'s
 // Flutter `TextAlign` instead of an ambiguous-import error — see
-// `morphing_text.dart`'s own imports for the same workaround.
+// `morph.dart`'s own imports for the same workaround.
 import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 import 'package:text_morph_flutter/text_morph_flutter.dart';
 
@@ -75,12 +75,11 @@ class _QuoteCarouselDemoPageState extends State<QuoteCarouselDemoPage>
   // Drives the top segmented progress bar (an Instagram-Stories-style
   // "time until the next quote" readout) and doubles as the autoplay
   // clock — advancing on `completed` replaces a separate `Timer`.
-  late final AnimationController _progress = AnimationController(
-    vsync: this,
-    duration: _holdDuration,
-  )..addStatusListener((AnimationStatus status) {
-    if (status == AnimationStatus.completed) _advance();
-  });
+  late final AnimationController _progress =
+      AnimationController(vsync: this, duration: _holdDuration)
+        ..addStatusListener((AnimationStatus status) {
+          if (status == AnimationStatus.completed) _advance();
+        });
 
   @override
   void initState() {
@@ -213,9 +212,12 @@ class _QuoteCarouselDemoPageState extends State<QuoteCarouselDemoPage>
                           Expanded(
                             child: Align(
                               alignment: Alignment.center,
-                              child: MorphingText(
+                              child: Morph(
                                 font: font,
-                                target: TextSource(font: font, text: quote.text),
+                                target: TextSource(
+                                  font: font,
+                                  text: quote.text,
+                                ),
                                 fontSize: 26,
                                 duration: _morphDuration,
                                 color: quote.color,
@@ -226,9 +228,12 @@ class _QuoteCarouselDemoPageState extends State<QuoteCarouselDemoPage>
                           const SizedBox(height: 8),
                           SizedBox(
                             height: 18,
-                            child: MorphingText(
+                            child: Morph(
                               font: font,
-                              target: TextSource(font: font, text: '— ${quote.author}'),
+                              target: TextSource(
+                                font: font,
+                                text: '— ${quote.author}',
+                              ),
                               fontSize: 15,
                               duration: _morphDuration,
                               color: quote.color.withValues(alpha: 0.7),

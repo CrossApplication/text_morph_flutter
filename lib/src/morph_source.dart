@@ -21,7 +21,7 @@ import 'path_sampling.dart';
 /// can ultimately produce contours plus a reference bounding box (e.g. one
 /// parsed from SVG path data — or, for a `dart:ui` `Path` directly, see
 /// [ShapeSource.fromPath]) can be built as another [ShapeSource] input path
-/// without touching [TextMorph] or [MorphingText] at all.
+/// without touching [TextMorph] or [Morph] at all.
 abstract class MorphSource {
   /// Const constructor for subclasses.
   const MorphSource();
@@ -42,7 +42,7 @@ abstract class MorphSource {
   });
 
   /// The reference vertical extent this source occupies at [fontSize] —
-  /// used by [TextMorph.heightAt] and [MorphingText] to center the morph
+  /// used by [TextMorph.heightAt] and [Morph] to center the morph
   /// block vertically, the same way [TextMorph.widthAt] centers it
   /// horizontally. Defaults to [fontSize] itself, matching how a single
   /// (non-multi-line) source already renders — [TextSource] overrides this
@@ -50,8 +50,8 @@ abstract class MorphSource {
   double referenceHeight(double fontSize) => fontSize;
 
   /// A human-readable description of this source for assistive
-  /// technologies, used by [MorphingText] as its `Semantics.label` (see
-  /// ARCHITECTURE_REVIEW.md's accessibility note — [MorphingText] paints
+  /// technologies, used by [Morph] as its `Semantics.label` (see
+  /// ARCHITECTURE_REVIEW.md's accessibility note — [Morph] paints
   /// pure vector geometry with no text run for a screen reader to pick up
   /// on its own). `null` when a source has no natural text description —
   /// e.g. a [ShapeSource], which is an arbitrary vector shape rather than a
@@ -69,7 +69,7 @@ abstract class MorphSource {
 /// did before multi-line support existed.
 ///
 /// Implements value equality by [font] identity, [text] content, [maxWidth],
-/// and [rtlScript], so [MorphingText] can tell whether `target` actually
+/// and [rtlScript], so [Morph] can tell whether `target` actually
 /// changed across a rebuild even when the caller constructs a fresh
 /// [TextSource] inline every `build()` (the common case) rather than storing
 /// one.
@@ -258,7 +258,7 @@ class TextSource extends MorphSource {
 /// together.
 ///
 /// [resolveElements] automatically fits [contours] to whatever `fontSize`
-/// the surrounding [TextMorph]/[MorphingText] is using — scaled by height
+/// the surrounding [TextMorph]/[Morph] is using — scaled by height
 /// and positioned the way a typical (non-descending) glyph sits: left edge
 /// at `x = 0` and resting on the baseline (`y = 0`), extending upward to
 /// `y = fontSize` — so a shape authored in unrelated units (say, a 0..24

@@ -121,24 +121,23 @@ void main() {
     },
   );
 
-  testWidgets(
-    'ticker demo ticks every metric and settles without throwing',
-    (WidgetTester tester) async {
-      await tester.pumpWidget(const MaterialApp(home: TickerDemoPage()));
-      await tester.pump(); // async font load
-      await tester.pump();
+  testWidgets('ticker demo ticks every metric and settles without throwing', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: TickerDemoPage()));
+    await tester.pump(); // async font load
+    await tester.pump();
 
-      // Default tick speed is 700ms; run several ticks and let the last
-      // one's morph settle.
-      for (int i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 700));
-      }
-      await tester.pump(const Duration(milliseconds: 300));
+    // Default tick speed is 700ms; run several ticks and let the last
+    // one's morph settle.
+    for (int i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 700));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
 
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('quote carousel demo cycles through 2-line and 3-line quotes', (
     WidgetTester tester,
@@ -154,25 +153,22 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets(
-    'quote carousel demo advances via the chevrons and page dots, '
-    'independent of autoplay',
-    (WidgetTester tester) async {
-      await tester.pumpWidget(const MaterialApp(home: QuoteCarouselDemoPage()));
-      await tester.pump();
-      await tester.pump();
+  testWidgets('quote carousel demo advances via the chevrons and page dots, '
+      'independent of autoplay', (WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(home: QuoteCarouselDemoPage()));
+    await tester.pump();
+    await tester.pump();
 
-      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 700));
-      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 700));
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
 
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'app logo demo cycles through logo -> name -> shapes -> tagline -> logo',

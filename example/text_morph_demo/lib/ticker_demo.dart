@@ -1,5 +1,5 @@
 /// A dashboard-style numeric ticker demo: several KPI values tick up (or
-/// down) on a timer, each rendered with [MorphingText] so digits morph
+/// down) on a timer, each rendered with [Morph] so digits morph
 /// shape-to-shape instead of crossfading.
 ///
 /// Styled and instrumented like a real analytics dashboard (icon chips, a
@@ -84,7 +84,7 @@ class _TickerDemoPageState extends State<TickerDemoPage> {
   Timer? _timer;
   final math.Random _random = math.Random();
 
-  // Shared across every MorphingText in `_metrics` below — see the library
+  // Shared across every Morph in `_metrics` below — see the library
   // doc comment for why one cache instead of one per ticker.
   final MorphCache _cache = MorphCache(maxSize: _cacheMaxSize);
 
@@ -95,7 +95,12 @@ class _TickerDemoPageState extends State<TickerDemoPage> {
   bool _showDebugInfo = false;
 
   late final List<_Metric> _metrics = <_Metric>[
-    _Metric('Active users', Icons.people_alt_rounded, 128340, Colors.deepPurple),
+    _Metric(
+      'Active users',
+      Icons.people_alt_rounded,
+      128340,
+      Colors.deepPurple,
+    ),
     _Metric('Requests / min', Icons.bolt_rounded, 94210, Colors.teal),
     _Metric(
       'Open errors',
@@ -169,8 +174,7 @@ class _TickerDemoPageState extends State<TickerDemoPage> {
               _showDebugInfo ? Icons.bug_report : Icons.bug_report_outlined,
             ),
             tooltip: _showDebugInfo ? 'Hide debug info' : 'Show debug info',
-            onPressed: () =>
-                setState(() => _showDebugInfo = !_showDebugInfo),
+            onPressed: () => setState(() => _showDebugInfo = !_showDebugInfo),
           ),
           IconButton(
             icon: Icon(_running ? Icons.pause : Icons.play_arrow),
@@ -234,7 +238,8 @@ class _LiveDot extends StatefulWidget {
   State<_LiveDot> createState() => _LiveDotState();
 }
 
-class _LiveDotState extends State<_LiveDot> with SingleTickerProviderStateMixin {
+class _LiveDotState extends State<_LiveDot>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
@@ -250,14 +255,18 @@ class _LiveDotState extends State<_LiveDot> with SingleTickerProviderStateMixin 
   Widget build(BuildContext context) {
     return FadeTransition(
       opacity: widget.active
-          ? CurvedAnimation(parent: _controller, curve: Curves.easeInOut)
-                .drive(Tween<double>(begin: 0.35, end: 1.0))
+          ? CurvedAnimation(
+              parent: _controller,
+              curve: Curves.easeInOut,
+            ).drive(Tween<double>(begin: 0.35, end: 1.0))
           : const AlwaysStoppedAnimation<double>(1.0),
       child: Container(
         width: 8,
         height: 8,
         decoration: BoxDecoration(
-          color: widget.active ? Colors.greenAccent.shade400 : Colors.grey.shade400,
+          color: widget.active
+              ? Colors.greenAccent.shade400
+              : Colors.grey.shade400,
           shape: BoxShape.circle,
         ),
       ),
@@ -288,7 +297,9 @@ class _MetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color deltaColor = improved ? Colors.green.shade600 : Colors.red.shade600;
+    final Color deltaColor = improved
+        ? Colors.green.shade600
+        : Colors.red.shade600;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
@@ -325,11 +336,13 @@ class _MetricCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         label,
-                        style: Theme.of(context).textTheme.labelLarge
-                            ?.copyWith(color: Colors.grey.shade600),
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: Colors.grey.shade600,
+                        ),
                       ),
                     ),
-                    if (delta != 0) _DeltaBadge(delta: delta, color: deltaColor),
+                    if (delta != 0)
+                      _DeltaBadge(delta: delta, color: deltaColor),
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -340,7 +353,7 @@ class _MetricCard extends StatelessWidget {
                   height: 58,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: MorphingText(
+                    child: Morph(
                       font: font,
                       target: TextSource(font: font, text: _grouped(value)),
                       fontSize: 46,
@@ -385,7 +398,9 @@ class _DeltaBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            delta >= 0 ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+            delta >= 0
+                ? Icons.arrow_upward_rounded
+                : Icons.arrow_downward_rounded,
             size: 12,
             color: color,
           ),

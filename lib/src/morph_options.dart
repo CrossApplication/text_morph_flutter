@@ -1,4 +1,4 @@
-/// Configuration for [TextMorph]/[MorphingText]: which rendering style to
+/// Configuration for [TextMorph]/[Morph]: which rendering style to
 /// use, how glyphs across the two strings are paired, and the thresholds
 /// that control that pairing.
 library;
@@ -70,7 +70,7 @@ enum GlyphAlignment {
   wholePath,
 }
 
-/// Detailed knobs for [TextMorph]/[MorphingText], layered underneath the
+/// Detailed knobs for [TextMorph]/[Morph], layered underneath the
 /// common [MorphStyle] and stagger options. Every field defaults to a value
 /// that reproduces the same look as if the option didn't exist.
 class MorphOptions {
@@ -245,7 +245,7 @@ class MorphOptions {
   /// time.
   final int selfWobbleSeed;
 
-  /// Value equality by every field, so [MorphingText] can tell whether a
+  /// Value equality by every field, so [Morph] can tell whether a
   /// freshly-constructed `MorphOptions` (the common case — a caller with,
   /// say, slider-driven values can't build a `const` instance, and would
   /// otherwise rebuild every time this widget's *parent* rebuilds for any

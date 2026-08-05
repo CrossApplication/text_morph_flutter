@@ -71,10 +71,16 @@ ShapeSource _buildMagnifyingGlass() {
   final Path ring = Path.combine(
     PathOperation.difference,
     Path()..addOval(
-      Rect.fromCircle(center: const Offset(lensCx, lensCy), radius: outerRadius),
+      Rect.fromCircle(
+        center: const Offset(lensCx, lensCy),
+        radius: outerRadius,
+      ),
     ),
     Path()..addOval(
-      Rect.fromCircle(center: const Offset(lensCx, lensCy), radius: innerRadius),
+      Rect.fromCircle(
+        center: const Offset(lensCx, lensCy),
+        radius: innerRadius,
+      ),
     ),
   );
 
@@ -88,23 +94,13 @@ ShapeSource _buildMagnifyingGlass() {
   const double halfWidth = handleWidth / 2;
 
   final Path handle = Path()
-    ..moveTo(
-      base.dx + normal.dx * halfWidth,
-      base.dy + normal.dy * halfWidth,
-    )
+    ..moveTo(base.dx + normal.dx * halfWidth, base.dy + normal.dy * halfWidth)
     ..lineTo(tip.dx + normal.dx * halfWidth, tip.dy + normal.dy * halfWidth)
     ..lineTo(tip.dx - normal.dx * halfWidth, tip.dy - normal.dy * halfWidth)
-    ..lineTo(
-      base.dx - normal.dx * halfWidth,
-      base.dy - normal.dy * halfWidth,
-    )
+    ..lineTo(base.dx - normal.dx * halfWidth, base.dy - normal.dy * halfWidth)
     ..close();
 
-  final Path magnifyingGlass = Path.combine(
-    PathOperation.union,
-    ring,
-    handle,
-  );
+  final Path magnifyingGlass = Path.combine(PathOperation.union, ring, handle);
 
   return ShapeSource.fromPath(
     magnifyingGlass,
@@ -299,9 +295,7 @@ class _IconMorphDemoPageState extends State<IconMorphDemoPage> {
                                       setState(() => _pressed = false),
                                   child: AnimatedScale(
                                     scale: _pressed ? 0.96 : 1.0,
-                                    duration: const Duration(
-                                      milliseconds: 120,
-                                    ),
+                                    duration: const Duration(milliseconds: 120),
                                     child: AnimatedContainer(
                                       duration: _morphDuration,
                                       curve: Curves.easeInOutCubic,
@@ -319,9 +313,7 @@ class _IconMorphDemoPageState extends State<IconMorphDemoPage> {
                                             color: accent.withValues(
                                               alpha: 0.28,
                                             ),
-                                            blurRadius: _showingIcon
-                                                ? 28
-                                                : 44,
+                                            blurRadius: _showingIcon ? 28 : 44,
                                             offset: const Offset(0, 16),
                                           ),
                                         ],
@@ -332,11 +324,10 @@ class _IconMorphDemoPageState extends State<IconMorphDemoPage> {
                                             left: 28,
                                             right: 28,
                                             child: Align(
-                                              alignment:
-                                                  Alignment.centerLeft,
+                                              alignment: Alignment.centerLeft,
                                               child: SizedBox(
                                                 height: 128,
-                                                child: MorphingText(
+                                                child: Morph(
                                                   font: font,
                                                   target: _showingIcon
                                                       ? _magnifyingGlass
@@ -361,8 +352,7 @@ class _IconMorphDemoPageState extends State<IconMorphDemoPage> {
                                           Positioned.fill(
                                             right: 28,
                                             child: Align(
-                                              alignment:
-                                                  Alignment.centerRight,
+                                              alignment: Alignment.centerRight,
                                               child: AnimatedOpacity(
                                                 duration: _morphDuration,
                                                 opacity: _showingIcon ? 0 : 1,
@@ -370,8 +360,7 @@ class _IconMorphDemoPageState extends State<IconMorphDemoPage> {
                                                   child: Icon(
                                                     Icons.mic_none_rounded,
                                                     size: 28,
-                                                    color:
-                                                        Colors.grey.shade400,
+                                                    color: Colors.grey.shade400,
                                                   ),
                                                 ),
                                               ),
