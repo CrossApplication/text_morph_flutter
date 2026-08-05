@@ -30,6 +30,99 @@ class TextMorphDemoApp extends StatelessWidget {
   }
 }
 
+/// One row in [DemoPage]'s gallery: an icon/title/subtitle plus the page it
+/// opens.
+class _DemoEntry {
+  const _DemoEntry(this.icon, this.title, this.subtitle, this.builder);
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final WidgetBuilder builder;
+}
+
+final List<_DemoEntry> _demoEntries = <_DemoEntry>[
+  _DemoEntry(
+    Icons.view_carousel,
+    'Onboarding walkthrough',
+    'Multi-line TextSource, textAlign, color morph',
+    (_) => const OnboardingDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.auto_fix_high,
+    'Icon / complex-path morph',
+    'ShapeSource.fromPath, GlyphAlignment.wholePath',
+    (_) => const IconMorphDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.touch_app,
+    'Send button state',
+    'TextSource ⇄ ShapeSource, wholePath',
+    (_) => const ButtonStateDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.speed,
+    'Dashboard ticker',
+    'GlyphAlignment.diff, MorphCache',
+    (_) => const TickerDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.search,
+    'Search suggestion',
+    'GlyphAlignment.diff, MorphCache',
+    (_) => const SearchSuggestionDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.format_quote,
+    'Quote carousel',
+    'Multi-line maxWidth, textAlign',
+    (_) => const QuoteCarouselDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.auto_awesome,
+    'App logo reveal',
+    'Shape-cloud burst, big ShapeSource mark',
+    (_) => const AppLogoDemoPage(),
+  ),
+  _DemoEntry(
+    Icons.tune,
+    'Playground',
+    'Every MorphOptions knob, live presets',
+    (_) => const PlaygroundPage(),
+  ),
+];
+
+/// The app's landing screen: a gallery of every demo (see [_demoEntries]),
+/// including the raw options [PlaygroundPage] as its own entry rather than
+/// the default view — so a first-time visitor sees the polished demos
+/// before the "every slider" test harness.
+class DemoPage extends StatelessWidget {
+  const DemoPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('text_morph_flutter Demo')),
+      body: ListView.separated(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemCount: _demoEntries.length,
+        separatorBuilder: (_, _) => const Divider(height: 1),
+        itemBuilder: (BuildContext context, int index) {
+          final _DemoEntry entry = _demoEntries[index];
+          return ListTile(
+            leading: Icon(entry.icon),
+            title: Text(entry.title),
+            subtitle: Text(entry.subtitle),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: entry.builder)),
+          );
+        },
+      ),
+    );
+  }
+}
+
 /// One choice in the presets row: a way to build a [MorphSource] (text or
 /// shape), plus the label shown on its chip. [text] is non-null only for
 /// text presets, so tapping the chip can also sync the text field.
@@ -147,14 +240,17 @@ Contour _polygonContour(List<Offset> vertices) {
   );
 }
 
-class DemoPage extends StatefulWidget {
-  const DemoPage({super.key});
+/// The raw options test harness — every [MorphOptions] knob on sliders, plus
+/// preset text/shape pairs — reachable from [DemoPage]'s gallery rather than
+/// being the app's default landing screen.
+class PlaygroundPage extends StatefulWidget {
+  const PlaygroundPage({super.key});
 
   @override
-  State<DemoPage> createState() => _DemoPageState();
+  State<PlaygroundPage> createState() => _PlaygroundPageState();
 }
 
-class _DemoPageState extends State<DemoPage> {
+class _PlaygroundPageState extends State<PlaygroundPage> {
   final _controller = TextEditingController(text: _presets.first.text);
   Font? _font;
   // Exactly one of these is meaningful at a time: a selected preset
@@ -291,60 +387,7 @@ class _DemoPageState extends State<DemoPage> {
   Widget build(BuildContext context) {
     final font = _font;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('text_morph_flutter Demo'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.view_carousel),
-            tooltip: 'Onboarding walkthrough demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const OnboardingDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.auto_fix_high),
-            tooltip: 'Icon / complex-path morph demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const IconMorphDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.touch_app),
-            tooltip: 'Send button state demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ButtonStateDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.speed),
-            tooltip: 'Dashboard ticker demo (MorphCache)',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const TickerDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: 'Search suggestion demo (MorphCache)',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SearchSuggestionDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.format_quote),
-            tooltip: 'Quote carousel demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const QuoteCarouselDemoPage()),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.auto_awesome),
-            tooltip: 'App logo reveal demo',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const AppLogoDemoPage()),
-            ),
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Playground')),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(

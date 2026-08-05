@@ -4,8 +4,61 @@ Shape-level text morphing for Flutter: instead of cross-fading, `MorphingText`
 animates one string's glyph *outlines* into another's (or into an arbitrary
 vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
 
-> **Status: experimental.** This package has its own repository but hasn't
-> been published to pub.dev yet.
+> **Status: experimental.** Not yet published to pub.dev — see
+> [Known limitations](#known-limitations).
+
+## Demos
+
+<!--
+  Placeholder grid — drop the captured files into doc/media/ using the
+  filenames below (see doc/media/README.md) and these will render as-is,
+  no markup changes needed.
+-->
+<video autoplay loop muted playsinline src="doc/media/onboarding.mp4" width="100%"></video>
+
+_Onboarding walkthrough — multi-line [`TextSource`](#key-concepts), [`textAlign`](#key-concepts), color morph._
+
+<video autoplay loop muted playsinline src="doc/media/icon-morph.mp4" width="100%"></video>
+
+_Word → icon — [`ShapeSource.fromPath`](#key-concepts) morphing a multi-contour shape with a hole._
+
+<table>
+<tr>
+<td width="50%">
+
+<video autoplay loop muted playsinline src="doc/media/button-state.mp4" width="100%"></video>
+
+_Send → Sending → done — text morphing into a checkmark shape._
+
+</td>
+<td width="50%">
+
+<video autoplay loop muted playsinline src="doc/media/ticker.mp4" width="100%"></video>
+
+_Dashboard ticker — only the digits that change animate ([`MorphCache`](#key-concepts))._
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+<video autoplay loop muted playsinline src="doc/media/search-suggestion.mp4" width="100%"></video>
+
+_Search suggestions — a shared prefix stays put while the rest morphs in._
+
+</td>
+<td width="50%">
+
+<video autoplay loop muted playsinline src="doc/media/quote-carousel.mp4" width="100%"></video>
+
+_Quote carousel — multi-line reflow across a changing line count._
+
+</td>
+</tr>
+</table>
+
+All six demos live in `example/text_morph_demo` — see
+[Running the example app](#running-the-example-app) to try them yourself.
 
 ## Quick start
 
@@ -58,8 +111,7 @@ currently displayed and animates between them.
   - **`TextSource`** — renders a string in a `Font`. `text` may contain
     explicit `\n` line breaks, and `maxWidth` additionally word-wraps
     against a fixed width — both flow through the same per-glyph alignment/
-    stagger/caching pipeline as single-line text (see "Known limitations"
-    below for what multi-line still doesn't cover).
+    stagger/caching pipeline as single-line text.
   - **`ShapeSource`** — renders an arbitrary vector shape (a list of
     `glyph_path` `Contour`s, e.g. parsed from SVG path data or built by hand)
     fitted to the surrounding text's size. `target` can switch between
@@ -68,24 +120,20 @@ currently displayed and animates between them.
     `ShapeSource.fromPath` builds one directly from a `dart:ui` `Path`
     instead, sampling it via `PathMetric` since `Path` doesn't expose the
     drawing commands it was built from.
-- **`MorphOptions`** — tuning knobs layered under `MorphStyle`: how glyphs
-  from the two strings are paired when they don't correspond one-to-one
-  (`GlyphAlignment`), an idle "pulse" or non-affine "wobble" detour to give
-  even an unchanged glyph some motion, hole/counter timing, and more — see
-  the class's own doc comments for each field.
+- **`MorphOptions`** — tuning knobs layered under `MorphStyle` and stagger;
+  every field defaults to a value that reproduces the look as if the option
+  didn't exist. See [MorphOptions reference](#morphoptions-reference) below
+  for what each one does.
 - **`TextMorph`** / **`PathMorph`** — the lower-level, widget-free geometry
   engine `MorphingText` is built on, exported for callers who want to drive
   their own `CustomPainter` instead of using the widget directly.
 - **`MorphingText.textAlign`** — horizontal alignment
   (`left`/`right`/`center`; `start`/`end` resolve against the ambient
   `Directionality`, and `justify` falls back to `start`, matching how `Text`
-  itself treats a single/last line). `TextAlign.center` (the default)
-  matches this widget's behavior before `textAlign` existed. For multi-line
-  content (see `TextSource` above), the same value also controls how the
-  lines align relative to each other, so a paragraph's own internal
-  alignment always matches how the whole block is placed in the box. See
-  "Known limitations" below for what full RTL/bidi support would still
-  need.
+  itself treats a single/last line). For multi-line `TextSource` content,
+  the same value also controls how the lines align relative to each other,
+  so a paragraph's internal alignment always matches how the whole block is
+  placed in the box.
 - **`MorphCache`** — an opt-in, `cacherine`-backed cache for `PathMorph`'s
   most expensive per-transition work (contour pairing/alignment). Pass one
   instance to `MorphingText.cache` (or `TextMorph.between`'s `cache`
@@ -94,19 +142,54 @@ currently displayed and animates between them.
   recur every tick) or a search-suggestion list (the same candidate
   substrings recur as a query is edited back and forth) are the two cases
   it's aimed at. Construct and reuse one instance the same way you reuse a
-  `Font`; see the class doc for sizing guidance. `null` (the default) never
-  caches, matching this package's behavior before `MorphCache` existed.
+  `Font`. `null` (the default) never caches.
 
-See the `example/text_morph_demo` app for a fuller demo (presets, alignment
-modes, idle pulse / wobble sliders, shape morphing, and — via the app bar's
-speed/search icons — the ticker and search-suggestion `MorphCache` demos).
+### MorphOptions reference
+
+Two enums it builds on, first:
+
+- **`MorphStyle`** — `shape` (always morph outlines, the default look),
+  `crossFade` (never morph outlines; fade in place instead), or `auto`
+  (shape-morph glyph pairs similar enough per the two thresholds below,
+  cross-fade the rest).
+- **`GlyphAlignment`** (`MorphOptions.alignment`) — how glyphs from the two
+  strings are paired when they don't correspond one-to-one: `byIndex` pairs
+  purely by position; `diff` (the default) minimizes pop-in/out glyphs and
+  prefers keeping identical characters in place; `wholePath` skips
+  per-glyph pairing entirely and matches the two strings' contours as one
+  pool by area rank — useful for text↔complex-shape morphs (see the "word
+  → icon" demo above), at the cost of `stagger` having no effect.
+
+| Field | Default | Effect |
+|---|---|---|
+| `staggerCurve` | `Curves.linear` | Distributes per-glyph start times across the string when `TextMorph.stagger > 0`. Must be a `const` `Curve` — a freshly-built non-`const` curve breaks `MorphOptions`'s value-equality change detection. |
+| `contourTimingOffset` | `0.0` (`-1..1`) | Shifts a glyph's hole/counter contours' timing relative to its solid contour's. Positive delays holes so the outer silhouette settles first; negative has holes settle first. |
+| `holeAreaRatioThreshold` | `0.02` (`0..1`) | Minimum area (relative to the glyph's largest contour) for a nested opposite-winding contour to count as a real hole/counter rather than a hinting artifact. |
+| `dissimilarityThreshold` | `0.6` (`0..1`) | Under `MorphStyle.auto`: the fraction of a pair's contours allowed to end up unmatched (grow/shrink from a point) before falling back to cross-fade. Measures pairing *coverage* only, not shape similarity. |
+| `matchedShapeDissimilarityThreshold` | `null` (`0..1`) | Under `MorphStyle.auto`: an additional check on how different a pair's *matched* contours actually look (silhouette overlap once centered/normalized). Opt-in — catches cases like `"O" -> "L"` that `dissimilarityThreshold` alone can't, since both sides have one contour each. |
+| `lengthMismatchFallback` | `null` (int) | If the "from"/"to" glyph counts differ by at least this many, the whole transition renders as `MorphStyle.crossFade` regardless of the requested style. |
+| `useAreaCorrectedPop` | `true` | Unmatched contours grow/shrink from a point at a constant rate of visible-area change, instead of a plain vertex lerp (which pops in suddenly near the end). |
+| `alignment` | `GlyphAlignment.diff` | See `GlyphAlignment` above. |
+| `idlePulseAmount` | `0.0` | A uniform scale "breath" applied to every glyph (`1 + amount * sin(pi * t)`), so glyphs `diff` leaves shape-unchanged still get shared motion instead of sitting frozen. `0.05`–`0.1` is a subtle pulse. |
+| `selfWobbleDetour` | `0.0` | Warps every matched contour pair into a genuinely different wavy shape at the animation's midpoint before settling into `to` — unlike `idlePulseAmount`, this isn't just a scaled copy. `0.1`–`0.3` is already a strong wobble. |
+| `selfWobbleSeed` | `0` | Seeds the wobble's random lobe count/phase per contour pair, so glyphs don't all trace the identical wobble. Vary it (e.g. a counter incremented per transition) to avoid replaying the same pattern every time. |
+
+## Running the example app
+
+```
+cd example/text_morph_demo
+flutter run -d macos   # or chrome, ios, etc.
+```
+
+`main.dart`'s app bar links out to every demo shown above, plus a
+free-form playground (presets, alignment modes, idle pulse/wobble sliders,
+shape morphing).
 
 ## Known limitations
 
 - **LTR text order only.** `MorphingText` supports multiple lines (`\n` and
   `maxWidth` word-wrap via `TextSource`) and `left`/`right`/`center`/
-  `start`/`end`/`justify` alignment via `textAlign`, applied consistently to
-  both inter-line alignment and whole-block box placement — but there's no
+  `start`/`end`/`justify` alignment via `textAlign` — but there's no
   right-to-left/bidi support: glyph order always follows the font's
   left-to-right advance widths, with no Unicode Bidi reordering or mirrored
   characters (e.g. `(`/`)`). Genuinely bidi text needs a different widget
@@ -125,18 +208,18 @@ speed/search icons — the ticker and search-suggestion `MorphCache` demos).
   very long `GlyphAlignment.wholePath` string or a very high-vertex-count
   `ShapeSource` has no incremental-update path to fall back on. Under
   `byIndex`/`diff` with a non-zero `stagger`, a glyph that's already
-  settled at one end of its own stagger window (most glyphs, most of the
-  time) reuses its cached outline instead of recompositing — see
-  `TextMorph.pathAt`/`frameAt`'s doc comments for the specific costs and
-  what this caching does and doesn't cover (in particular, it doesn't help
-  `wholePath` or `stagger == 0`, where nothing settles before the
-  transition's very end). The one-time, per-transition cost of building
-  each glyph pair's `PathMorph` (contour pairing/alignment, not the
-  per-frame compositing) *can* be cached across repeated transitions via
-  `MorphCache` — see above.
+  settled at one end of its stagger window reuses its cached outline
+  instead of recompositing — see `TextMorph.pathAt`/`frameAt`'s doc
+  comments for what this caching does and doesn't cover. The one-time,
+  per-transition cost of building each glyph pair's `PathMorph` (contour
+  pairing/alignment, not the per-frame compositing) *can* be cached across
+  repeated transitions via `MorphCache`.
 - **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
-  `glyph_path_flutter` dependency is now a normal pub.dev version constraint,
+  `glyph_path_flutter` dependency is a normal pub.dev version constraint,
   so publishing this package to pub.dev is otherwise unblocked.
 
-See `doc/ARCHITECTURE_REVIEW.md` for a more detailed design/architecture
-walkthrough, including the history behind these limitations.
+See `CHANGELOG.md` for the full history of features and fixes.
+
+## License
+
+BSD 3-Clause — see `LICENSE`.
