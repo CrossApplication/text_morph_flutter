@@ -108,6 +108,7 @@ void main() {
     Paint Function(ui.Rect bounds, double t)? strokePaintBuilder,
     bool announceChanges = false,
     TextScaler? textScaler,
+    bool disableAnimations = false,
     TextAlign textAlign = TextAlign.center,
     TextDirection? textDirection,
   }) {
@@ -126,9 +127,12 @@ void main() {
       announceChanges: announceChanges,
       textAlign: textAlign,
     );
-    if (textScaler != null) {
+    if (textScaler != null || disableAnimations) {
       child = MediaQuery(
-        data: const MediaQueryData().copyWith(textScaler: textScaler),
+        data: const MediaQueryData().copyWith(
+          textScaler: textScaler,
+          disableAnimations: disableAnimations,
+        ),
         child: child,
       );
     }
@@ -520,6 +524,40 @@ void main() {
           reason: 'target never changed, so nothing should be animating',
         );
         expect(scaledBounds.width, greaterThan(unscaledBounds.width * 1.5));
+      },
+    );
+
+    testWidgets(
+      'MediaQuery.disableAnimations shortens a target change to a single '
+      'frame instead of animating over duration, matching the platform '
+      '"reduce motion" accessibility setting (regression: this widget '
+      'ignored it entirely and always animated at the requested duration)',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'Hi'),
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        expect(currentFrame(tester).t, 1.0);
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'World'),
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          currentFrame(tester).t,
+          1.0,
+          reason:
+              'a target change must land on the destination immediately '
+              'when disableAnimations is set, instead of animating over '
+              'duration',
+        );
       },
     );
 

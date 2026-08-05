@@ -324,6 +324,25 @@ void main() {
       expect(shape.semanticLabel, isNull);
     });
 
+    test('semanticLabel exposes an explicitly-provided description, so a '
+        'shape target isn\'t an accessibility dead end', () {
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(-25, -25, 25, 25),
+      ], semanticLabel: 'checkmark icon');
+      expect(shape.semanticLabel, 'checkmark icon');
+    });
+
+    test('ShapeSource.fromPath forwards semanticLabel the same way the '
+        'plain constructor does', () {
+      final ui.Path uiPath = ui.Path()
+        ..addOval(const ui.Rect.fromLTRB(-25, -25, 25, 25));
+      final ShapeSource shape = ShapeSource.fromPath(
+        uiPath,
+        semanticLabel: 'circle icon',
+      );
+      expect(shape.semanticLabel, 'circle icon');
+    });
+
     test('has no referenceHeight override, matching MorphSource\'s '
         'bare-fontSize default exactly', () {
       final ShapeSource shape = ShapeSource(<Contour>[

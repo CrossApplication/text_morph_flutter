@@ -60,6 +60,7 @@ ShapeSource _buildCheckmark() {
   return ShapeSource.fromPath(
     path,
     sourceBounds: const Rect.fromLTWH(0, 0, 100, 100),
+    semanticLabel: 'done',
   );
 }
 

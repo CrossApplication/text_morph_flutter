@@ -109,7 +109,14 @@ class MorphingText extends StatefulWidget {
   /// also `null`.
   final Paint Function(Rect bounds, double t)? strokePaintBuilder;
 
-  /// Duration of the morph animation triggered by a [text] change.
+  /// Duration of the morph animation triggered by a [target] change.
+  ///
+  /// Shortened to [Duration.zero] automatically whenever the platform's
+  /// "reduce motion" accessibility setting is on
+  /// (`MediaQuery.disableAnimations`) — the transition still happens (the
+  /// shape still ends up at [target]), it just completes in a single frame
+  /// instead of animating over this value, the same way Flutter's own route
+  /// transitions shorten under the same setting.
   final Duration duration;
 
   /// Easing curve applied to the morph animation.
@@ -218,6 +225,14 @@ class _MorphingTextState extends State<MorphingText>
 
   double _resolvedFontSize(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(widget.fontSize);
+
+  // See `duration`'s doc comment — `disableAnimations` is the platform-level
+  // "reduce motion" setting (iOS Reduce Motion, Android Remove animations,
+  // a desktop OS equivalent, or a test/`MediaQuery` override), read fresh
+  // each time a transition is about to start rather than cached, since it
+  // can change at runtime independently of any `MorphingText` field.
+  Duration _resolvedDuration(BuildContext context) =>
+      MediaQuery.of(context).disableAnimations ? Duration.zero : widget.duration;
 
   @override
   void initState() {
@@ -349,7 +364,7 @@ class _MorphingTextState extends State<MorphingText>
       );
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
-      _controller.duration = widget.duration;
+      _controller.duration = _resolvedDuration(context);
       _curved.dispose();
       _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     }
@@ -427,7 +442,7 @@ class _MorphingTextState extends State<MorphingText>
     // resting shape in place, not trigger a pointless no-op animation.
     if (targetChanged || colorChanged || interrupting) {
       _controller
-        ..duration = widget.duration
+        ..duration = _resolvedDuration(context)
         ..forward(from: 0);
     }
   }

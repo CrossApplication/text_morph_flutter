@@ -109,6 +109,7 @@ ShapeSource _buildMagnifyingGlass() {
   return ShapeSource.fromPath(
     magnifyingGlass,
     sourceBounds: const Rect.fromLTWH(0, 0, _iconSize, _iconSize),
+    semanticLabel: 'search icon',
   );
 }
 

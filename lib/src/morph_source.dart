@@ -221,10 +221,18 @@ class TextSource extends MorphSource {
 /// [Font] is parsed once and reused rather than re-parsed every frame.
 class ShapeSource extends MorphSource {
   /// Creates a [ShapeSource] from already-built [contours].
+  ///
+  /// [semanticLabel] becomes this source's [MorphSource.semanticLabel] —
+  /// `null` by default (an arbitrary shape has no natural text
+  /// description), but pass one (e.g. `"checkmark icon"`) whenever this
+  /// shape stands in for something a screen reader user should still be
+  /// told about, since otherwise a `target` that resolves to a bare shape
+  /// leaves assistive technologies with no announcement at all.
   ShapeSource(
     List<Contour> contours, {
     ui.Rect? sourceBounds,
     bool flipY = false,
+    this.semanticLabel,
   }) : _contours = flipY
            ? <Contour>[for (final Contour c in contours) c.flipY()]
            : contours,
@@ -260,16 +268,21 @@ class ShapeSource extends MorphSource {
     ui.Rect? sourceBounds,
     bool flipY = true,
     double sampleSpacing = 2.0,
+    String? semanticLabel,
   }) {
     return ShapeSource(
       contoursFromPath(path, sampleSpacing: sampleSpacing),
       sourceBounds: sourceBounds ?? path.getBounds(),
       flipY: flipY,
+      semanticLabel: semanticLabel,
     );
   }
 
   final List<Contour> _contours;
   final ui.Rect? _sourceBounds;
+
+  @override
+  final String? semanticLabel;
 
   static ui.Rect? _flippedY(ui.Rect? rect) {
     if (rect == null) return null;

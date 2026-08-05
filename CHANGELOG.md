@@ -8,6 +8,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `MorphingText` now honors the platform's "reduce motion" accessibility
+  setting (`MediaQuery.disableAnimations`): a `target`/`color`/`stroke`
+  change still completes, but in a single frame instead of animating over
+  `duration` — the same way Flutter's own route transitions shorten under
+  the same setting. Previously every transition always played out over the
+  requested `duration` regardless of this setting.
+- `ShapeSource`/`ShapeSource.fromPath` gained an optional `semanticLabel`
+  parameter, exposed the same way `TextSource.semanticLabel` already is —
+  previously a `ShapeSource` target always reported `null`, leaving a
+  screen reader user with no announcement at all for a `target` that
+  resolves to a bare shape (e.g. an icon).
 - Initial experiment: `TextMorph` / `GlyphMorph` shape interpolation and the
   `MorphingText` widget, built on `glyph_path` + `glyph_path_flutter`.
 - `PathMorph.contoursAt` and `TextMorph.currentGlyphsAt`, letting an
