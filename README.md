@@ -4,21 +4,21 @@ Shape-level text morphing for Flutter: instead of cross-fading, `Morph`
 animates one string's glyph *outlines* into another's (or into an arbitrary
 vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
 
-> **Status: experimental.** Not yet published to pub.dev — see
-> [Known limitations](#known-limitations).
+> **v1.0.0 — initial release.**
 
 ## Demos
 
 <!--
   Placeholder grid — drop the captured files into doc/media/ using the
   filenames below (see doc/media/README.md) and these will render as-is,
-  no markup changes needed.
+  no markup changes needed. GIF, not <video>: pub.dev's README renderer
+  doesn't play <video>, so these need to be real animated images.
 -->
-<video autoplay loop muted playsinline src="doc/media/onboarding.mp4" width="100%"></video>
+![Onboarding walkthrough — multi-line TextSource, textAlign, color morph](doc/media/onboarding.gif)
 
 _Onboarding walkthrough — multi-line [`TextSource`](#key-concepts), [`textAlign`](#key-concepts), color morph._
 
-<video autoplay loop muted playsinline src="doc/media/icon-morph.mp4" width="100%"></video>
+![Word to icon — ShapeSource.fromPath morphing a multi-contour shape with a hole](doc/media/icon-morph.gif)
 
 _Word → icon — [`ShapeSource.fromPath`](#key-concepts) morphing a multi-contour shape with a hole._
 
@@ -26,14 +26,14 @@ _Word → icon — [`ShapeSource.fromPath`](#key-concepts) morphing a multi-cont
 <tr>
 <td width="50%">
 
-<video autoplay loop muted playsinline src="doc/media/button-state.mp4" width="100%"></video>
+![Send to Sending to done — text morphing into a checkmark shape](doc/media/button-state.gif)
 
 _Send → Sending → done — text morphing into a checkmark shape._
 
 </td>
 <td width="50%">
 
-<video autoplay loop muted playsinline src="doc/media/ticker.mp4" width="100%"></video>
+![Dashboard ticker — only the digits that change animate](doc/media/ticker.gif)
 
 _Dashboard ticker — only the digits that change animate ([`MorphCache`](#key-concepts))._
 
@@ -42,14 +42,14 @@ _Dashboard ticker — only the digits that change animate ([`MorphCache`](#key-c
 <tr>
 <td width="50%">
 
-<video autoplay loop muted playsinline src="doc/media/search-suggestion.mp4" width="100%"></video>
+![Search suggestions — a shared prefix stays put while the rest morphs in](doc/media/search-suggestion.gif)
 
 _Search suggestions — a shared prefix stays put while the rest morphs in._
 
 </td>
 <td width="50%">
 
-<video autoplay loop muted playsinline src="doc/media/quote-carousel.mp4" width="100%"></video>
+![Quote carousel — multi-line reflow across a changing line count](doc/media/quote-carousel.gif)
 
 _Quote carousel — multi-line reflow across a changing line count._
 
@@ -59,6 +59,23 @@ _Quote carousel — multi-line reflow across a changing line count._
 
 All six demos live in `example/text_morph_demo` — see
 [Running the example app](#running-the-example-app) to try them yourself.
+
+## Installation
+
+```sh
+flutter pub add text_morph_flutter
+```
+
+Or add to `pubspec.yaml` manually:
+
+```yaml
+dependencies:
+  text_morph_flutter: ^1.0.0
+```
+
+`Morph` renders text via a `glyph_path` `Font`, so most apps also want
+`glyph_path` directly (to parse font bytes into a `Font`) — `flutter pub add
+glyph_path` if it isn't already a dependency.
 
 ## Quick start
 
@@ -177,6 +194,23 @@ Two enums it builds on, first:
 | `selfWobbleDetour` | `0.0` | Warps every matched contour pair into a genuinely different wavy shape at the animation's midpoint before settling into `to` — unlike `idlePulseAmount`, this isn't just a scaled copy. `0.1`–`0.3` is already a strong wobble. |
 | `selfWobbleSeed` | `0` | Seeds the wobble's random lobe count/phase per contour pair, so glyphs don't all trace the identical wobble. Vary it (e.g. a counter incremented per transition) to avoid replaying the same pattern every time. |
 
+## API Reference
+
+| Type | Description |
+|---|---|
+| `Morph` | The widget — a `StatefulWidget` that animates a shape-morph transition whenever its `target` changes. |
+| `MorphSource` | Abstract base for a morph endpoint (text or shape); resolves into positioned glyph-like elements plus a reference size/label. |
+| `TextSource` | A `MorphSource` rendering a string in a `glyph_path` `Font`, with optional word-wrap (`maxWidth`) and RTL mirroring (`rtlScript`). |
+| `ShapeSource` | A `MorphSource` for one arbitrary vector shape, built from `Contour`s or sampled from a `dart:ui` `Path` via `ShapeSource.fromPath`. |
+| `MorphOptions` | Configuration bundle for `TextMorph`/`Morph` — see the [reference table](#morphoptions-reference) above. |
+| `MorphStyle` | Enum selecting whether glyphs render as direct outline morphs, cross-fades, or a similarity-based mix of both (`auto`). |
+| `GlyphAlignment` | Enum for how "from" glyphs pair with "to" glyphs when string lengths differ — `byIndex`/`diff`/`wholePath`. |
+| `TextMorph` | The core, widget-free engine interpolating a whole string's/shape's glyph outlines between two `MorphSource`s; exposes `pathAt`/`frameAt` per animation `t`. |
+| `PathMorph` | Builds/holds the contour pairing and interpolation state for morphing one glyph outline into another. |
+| `MorphFrame` | Result of `TextMorph.frameAt(t)` — a combined `shapePath` for directly-morphed glyphs plus a `crossFades` list. |
+| `CrossFadeGlyph` | One glyph slot's cross-fade at a frame — `fromPath`/`toPath` (positioned outlines) and blend `alpha` (`0..1`). |
+| `MorphCache` | Opt-in, `cacherine`-backed cache of built `PathMorph`s, reused across repeated transitions between the same glyph pairs. |
+
 ## Running the example app
 
 ```
@@ -242,12 +276,53 @@ shape morphing).
   also skips the expensive check outright for any two contours whose
   bounding boxes don't even overlap) *can* be cached across repeated
   transitions via `MorphCache`.
-- **Not yet published.** `pubspec.yaml` has `publish_to: 'none'`; the
-  `glyph_path_flutter` dependency is a normal pub.dev version constraint,
-  so publishing this package to pub.dev is otherwise unblocked.
+
+  Beyond that caching, a few internal ceilings bound the worst case for
+  input sizes well past typical UI text/icon morphs — each falls back to a
+  cheaper approximation rather than letting cost grow unbounded. These are
+  implementation details, not currently exposed for configuration:
+
+  | Ceiling | Bound | Fallback once exceeded |
+  |---|---|---|
+  | Glyphs per side, `GlyphAlignment.diff` | 400 | Skips the O(n·m) edit-distance alignment and pairs by index (`byIndex`) instead. |
+  | Contours per pool, hole classification | 300 | Skips the O(n²) nesting test; every contour in the pool is treated as solid. |
+  | Contours per role group, proximity match | 200 | Skips the O(m·n) cost-matrix search and pairs purely by area rank instead. |
+  | Vertices per contour | 2000 | Decimates the contour to a lower-fidelity, straight-segment version with the same winding. |
+  | Sampled vertices per sub-path, `ShapeSource.fromPath` | 2000 | Widens the effective sample spacing past what was requested, instead of letting vertex count grow further. |
 
 See `CHANGELOG.md` for the full history of features and fixes.
+
+## Contributing
+
+After cloning, `flutter pub get` sets up all dependencies, including the
+example app's own (`cd example/text_morph_demo && flutter pub get`).
+
+```sh
+# 1. Format the code
+dart format lib test example
+
+# 2. Run static analysis
+flutter analyze --fatal-infos
+
+# 3. Run the test suite (with coverage)
+flutter test --coverage
+```
+
+This mirrors what CI (`.github/workflows/ci.yml`) checks on every pull
+request. Feel free to open an issue or submit a pull request for any
+suggestions or bug fixes.
 
 ## License
 
 BSD 3-Clause — see `LICENSE`.
+
+### Dependencies
+
+| Package | License | Notes |
+|---|---|---|
+| [`glyph_path`](https://pub.dev/packages/glyph_path) | BSD-3-Clause | Runtime dependency — font parsing and glyph outline generation. |
+| [`glyph_path_flutter`](https://pub.dev/packages/glyph_path_flutter) | BSD-3-Clause | Runtime dependency — converts `glyph_path` output into `dart:ui` `Path`s. |
+| [`cacherine`](https://pub.dev/packages/cacherine) | MIT | Runtime dependency — backs `MorphCache`. |
+
+`flutter_test` is a dev-only dependency (bundled with the Flutter SDK) and
+is not included in the published package.
