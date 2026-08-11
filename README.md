@@ -14,13 +14,29 @@ vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
   no markup changes needed. GIF, not <video>: pub.dev's README renderer
   doesn't play <video>, so these need to be real animated images.
 -->
-![Onboarding walkthrough — multi-line TextSource, textAlign, color morph](doc/media/onboarding.gif)
 
-_Onboarding walkthrough — multi-line [`TextSource`](#key-concepts), [`textAlign`](#key-concepts), color morph._
+Two things to notice across the demos below: glyphs morph as vector outlines
+instead of cross-fading, and the same engine drives text→text, text→shape,
+and shape→shape alike.
+
+### Text ↔ shape
+
+The clearest look at what sets this apart from a typical text transition.
 
 ![Word to icon — ShapeSource.fromPath morphing a multi-contour shape with a hole](doc/media/icon-morph.gif)
 
-_Word → icon — [`ShapeSource.fromPath`](#key-concepts) morphing a multi-contour shape with a hole._
+_Word → icon — text morphing into a multi-contour shape with a hole, via
+[`ShapeSource.fromPath`](#key-concepts)._
+
+![App logo reveal — shape-cloud burst into a large ShapeSource mark](doc/media/app-logo.gif)
+
+_App logo reveal — a shape-cloud burst settling into a large
+[`ShapeSource`](#key-concepts) mark. A template for a splash screen or
+empty-state flourish._
+
+### Everyday UI states
+
+Drop-in replacements for interactions you're already building.
 
 <table>
 <tr>
@@ -28,14 +44,16 @@ _Word → icon — [`ShapeSource.fromPath`](#key-concepts) morphing a multi-cont
 
 ![Send to Sending to done — text morphing into a checkmark shape](doc/media/button-state.gif)
 
-_Send → Sending → done — text morphing into a checkmark shape._
+_Send → Sending → done — the state change itself becomes the animation,
+morphing the label straight into a checkmark instead of swapping icons._
 
 </td>
 <td width="50%">
 
 ![Dashboard ticker — only the digits that change animate](doc/media/ticker.gif)
 
-_Dashboard ticker — only the digits that change animate ([`MorphCache`](#key-concepts))._
+_Dashboard ticker — only the digits that actually changed animate
+([`MorphCache`](#key-concepts)), so a refreshing number doesn't flicker._
 
 </td>
 </tr>
@@ -44,22 +62,28 @@ _Dashboard ticker — only the digits that change animate ([`MorphCache`](#key-c
 
 ![Search suggestions — a shared prefix stays put while the rest morphs in](doc/media/search-suggestion.gif)
 
-_Search suggestions — a shared prefix stays put while the rest morphs in._
+_Search suggestions — the shared prefix stays put; only the diverging
+suffix morphs in as the query changes._
 
 </td>
 <td width="50%">
 
 ![Quote carousel — multi-line reflow across a changing line count](doc/media/quote-carousel.gif)
 
-_Quote carousel — multi-line reflow across a changing line count._
+_Quote carousel — line count changes between quotes, and the paragraph
+reflows instead of jump-cutting._
 
 </td>
 </tr>
 </table>
 
-![App logo reveal — shape-cloud burst into a large ShapeSource mark](doc/media/app-logo.gif)
+### Getting oriented
 
-_App logo reveal — shape-cloud burst into a large [`ShapeSource`](#key-concepts) mark._
+![Onboarding walkthrough — multi-line TextSource, textAlign, color morph](doc/media/onboarding.gif)
+
+_Onboarding walkthrough — start here to see multi-line
+[`TextSource`](#key-concepts), [`textAlign`](#key-concepts), and color morph
+working together before diving into the API._
 
 All seven demos live in `example/text_morph_demo` — see
 [Running the example app](#running-the-example-app) to try them yourself.
