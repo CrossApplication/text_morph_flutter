@@ -1,0 +1,10 @@
+# Replaces .gitignore entirely for `dart pub publish` (pub does not
+# consult .gitignore once this file exists) — dot-files/dot-dirs and
+# pubspec.lock are still excluded by pub automatically, but every non-dot
+# entry from .gitignore must be restated here or it ships to pub.dev.
+build/
+coverage/
+doc/api/
+CLAUDE.md
+
+test/
