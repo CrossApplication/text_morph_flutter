@@ -235,6 +235,47 @@ void main() {
       );
     });
 
+    test('a hole-cut solid and a disjoint hole-free solid still composite '
+        'correctly across repeated calls at the same settled endpoint '
+        '(coverage for `_cachedGeometryAt`\'s settled-endpoint caching — see '
+        'its doc comment)', () {
+      // The ring (outer area 400 minus its hole) sorts before the hole-free
+      // square (area 100), so it's the first piece `_solidsMinusHoles`
+      // assigns to `result`; the hole-free square is spatially disjoint, so
+      // it joins via `Path.addPath` rather than a real union.
+      final Contour ringOuter = _squareContour(0, 0, 20, 20);
+      final Contour ringHole = _holeSquareContour(5, 5, 15, 15);
+      final Contour noHoleSolid = _squareContour(200, 0, 210, 10);
+
+      final PathMorph morph = PathMorph(
+        from: const <Contour>[],
+        to: <Contour>[ringOuter, ringHole, noHoleSolid],
+      );
+
+      // Called twice at the same settled endpoint (`_windowedT` clamps any
+      // `t` at or past 1 to exactly `1.0`): the second call exercises
+      // `_cachedGeometryAt`'s cached `_ContourGeometry` for every pair
+      // instead of rebuilding it.
+      for (int call = 0; call < 2; call++) {
+        final ui.Path path = morph.pathAt(1);
+        expect(
+          path.contains(const ui.Offset(10, 10)),
+          isFalse,
+          reason: "call #$call: the ring's hole must not render as solid",
+        );
+        expect(
+          path.contains(const ui.Offset(1, 1)),
+          isTrue,
+          reason: "call #$call: the ring's own solid band must render",
+        );
+        expect(
+          path.contains(const ui.Offset(205, 5)),
+          isTrue,
+          reason: 'call #$call: the hole-free solid must still render',
+        );
+      }
+    });
+
     test('a tiny solid contour survives being joined into a much larger '
         'accumulated pool, instead of vanishing (regression: "." disappeared '
         'from "Pay \$105.99" under GlyphAlignment.wholePath)', () {

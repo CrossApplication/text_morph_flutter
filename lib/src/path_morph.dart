@@ -74,11 +74,16 @@ import 'contour_ops.dart';
 /// ranges within `[0, 1]`, so for a fraction of the animation one whole
 /// group sits settled at one end while the other is still interpolating —
 /// [_cachedContourAt] caches each settled contour instead of recomputing
-/// its cubic lerp and winding every frame for the length of that stretch.
-/// This doesn't help the common `contourTimingOffset == 0` case (nothing
-/// settles mid-transition then), nor the per-frame `_solidsMinusHoles`
-/// compositing cost, which still recombines every contour — settled or
-/// not — from scratch each frame.
+/// its cubic lerp and winding every frame for the length of that stretch,
+/// and [_cachedGeometryAt] caches that settled contour's built [ui.Path]
+/// and bounds alongside it, so [_solidsMinusHoles] doesn't replay its
+/// commands into a fresh `Path` and re-measure it either. This doesn't help
+/// the common `contourTimingOffset == 0` case (nothing settles
+/// mid-transition then) — a contour still actively interpolating gets a
+/// freshly-built `Path` every frame regardless, and [_solidsMinusHoles]'s
+/// own boolean-op compositing (`Path.combine`'s `difference`/`union`) is
+/// never cached, since its inputs — and thus its output — genuinely change
+/// whenever any settled-or-not contour they draw from does.
 class PathMorph {
   /// Builds a morph between [from] and [to]. Contour matching and alignment
   /// happen once here; [pathAt] only interpolates the precomputed pairs.
@@ -230,19 +235,19 @@ class PathMorph {
   /// failure mode: wherever they don't overlap, subtraction simply
   /// contributes nothing, exactly as it should.
   ui.Path pathAt(double t) {
-    final List<Contour> solidContours = <Contour>[];
-    final List<Contour> holeContours = <Contour>[];
+    final List<_ContourGeometry> solidGeometry = <_ContourGeometry>[];
+    final List<_ContourGeometry> holeGeometry = <_ContourGeometry>[];
     for (final _ContourPair pair in _pairs) {
-      final Contour contour = _cachedContourAt(
+      final _ContourGeometry geometry = _cachedGeometryAt(
         pair,
         _windowedT(t, pair.group, _contourTimingOffset),
         _useAreaCorrectedPop,
       );
-      (pair.group == _PairGroup.hole ? holeContours : solidContours).add(
-        contour,
+      (pair.group == _PairGroup.hole ? holeGeometry : solidGeometry).add(
+        geometry,
       );
     }
-    return _solidsMinusHoles(solidContours, holeContours);
+    return _solidsMinusHoles(solidGeometry, holeGeometry);
   }
 
   /// Returns the same interpolated contours [pathAt] composites into a
@@ -304,21 +309,30 @@ class PathMorph {
   /// hand-authored [ShapeSource] icon with intentionally overlapping
   /// regions) keeps that fragile operation off the common, correctness-safe
   /// path.
+  ///
+  /// [solidGeometry] and [holeGeometry] carry each contour's already-built
+  /// [ui.Path] and bounds alongside it (see [_ContourGeometry]) rather than
+  /// bare [Contour]s, so a contour [_cachedGeometryAt] found settled reuses
+  /// its cached `Path`/bounds here instead of replaying its commands into a
+  /// fresh `Path` and re-measuring it every frame.
   static ui.Path _solidsMinusHoles(
-    List<Contour> solidContours,
-    List<Contour> holeContours,
+    List<_ContourGeometry> solidGeometry,
+    List<_ContourGeometry> holeGeometry,
   ) {
-    if (holeContours.isEmpty) return pathForContours(solidContours);
+    if (holeGeometry.isEmpty) {
+      return pathForContours(<Contour>[
+        for (final _ContourGeometry solid in solidGeometry) solid.contour,
+      ]);
+    }
     final List<ui.Rect> holeBounds = <ui.Rect>[
-      for (final Contour hole in holeContours)
-        pathForContours(<Contour>[hole]).getBounds(),
+      for (final _ContourGeometry hole in holeGeometry) hole.bounds,
     ];
 
     ui.Path? result;
     final List<ui.Rect> placedBounds = <ui.Rect>[];
-    for (final Contour solid in solidContours) {
-      final ui.Path solidPath = pathForContours(<Contour>[solid]);
-      final ui.Rect solidBounds = solidPath.getBounds();
+    for (final _ContourGeometry solid in solidGeometry) {
+      final ui.Path solidPath = solid.path;
+      final ui.Rect solidBounds = solid.bounds;
       // A fully collapsed (zero-area) contour — a `growing`/`shrinking`
       // pair's point-endpoint, see [_areaCorrectedT] — has no visual
       // contribution either way, but including it via `addPath` (unlike
@@ -328,20 +342,46 @@ class PathMorph {
       // widening `getBounds()` to include a point nothing is actually
       // drawn at.
       if (solidBounds.isEmpty) continue;
-      final List<Contour> relevantHoles = <Contour>[
-        for (int i = 0; i < holeContours.length; i++)
-          if (holeBounds[i].overlaps(solidBounds)) holeContours[i],
+      final List<_ContourGeometry> relevantHoles = <_ContourGeometry>[
+        for (int i = 0; i < holeGeometry.length; i++)
+          if (holeBounds[i].overlaps(solidBounds)) holeGeometry[i],
       ];
-      final ui.Path cutSolid = relevantHoles.isEmpty
-          ? solidPath
-          : ui.Path.combine(
-              ui.PathOperation.difference,
-              solidPath,
-              pathForContours(relevantHoles),
-            );
+      ui.Path cutSolid;
+      if (relevantHoles.isEmpty) {
+        cutSolid = solidPath;
+      } else {
+        cutSolid = ui.Path.combine(
+          ui.PathOperation.difference,
+          solidPath,
+          pathForContours(<Contour>[
+            for (final _ContourGeometry hole in relevantHoles) hole.contour,
+          ]),
+        );
+      }
 
       if (result == null) {
-        result = cutSolid;
+        // A fresh `Path`, never `cutSolid` directly — `cutSolid` aliases
+        // `solidPath` itself whenever `relevantHoles` is empty, which for a
+        // settled contour is `_ContourGeometry`'s cached, shared `Path`
+        // instance (see `_cachedGeometryAt`); assigning it as `result`
+        // directly would let a *later* iteration's `result.addPath(...)`
+        // below mutate that shared instance in place, corrupting the cache
+        // for every future frame that reuses it.
+        //
+        // `fillType` is forced to `evenOdd` (Skia's own convention for a
+        // `Path.combine(difference, ...)` result — see [_solidsMinusHoles]'s
+        // doc) rather than copied from `cutSolid`, and kept there for the
+        // rest of this loop: `Path.addPath` doesn't carry `fillType` over
+        // from what it appends, so every later disjoint piece appended below
+        // via `result.addPath(...)` — whether or not *that* piece needed a
+        // hole cut — renders correctly under the one fill rule that's
+        // simultaneously correct for a plain simple loop and for a
+        // solid-minus-hole region, instead of only working out when the
+        // first-processed piece happens to set the "right" fill rule for
+        // every piece that comes after it.
+        result = ui.Path()
+          ..fillType = ui.PathFillType.evenOdd
+          ..addPath(cutSolid, ui.Offset.zero);
       } else if (placedBounds.any(
         (ui.Rect placed) => placed.overlaps(solidBounds),
       )) {
@@ -398,6 +438,38 @@ class PathMorph {
       );
     }
     return _contourAt(pair, effectiveT, useAreaCorrectedPop);
+  }
+
+  /// [_cachedContourAt]'s contour, plus its [ui.Path]/bounds (see
+  /// [_ContourGeometry]) — cached together whenever [effectiveT] has
+  /// settled, so [_solidsMinusHoles] can reuse the built `Path` and its
+  /// `getBounds()` result instead of replaying the (also cached) contour's
+  /// commands into a fresh `Path` and re-measuring it every frame of a
+  /// settled stretch. Same settling condition and rationale as
+  /// [_cachedContourAt] — see there.
+  static _ContourGeometry _cachedGeometryAt(
+    _ContourPair pair,
+    double effectiveT,
+    bool useAreaCorrectedPop,
+  ) {
+    if (effectiveT <= 0.0) {
+      return pair._fromSettledGeometry ??= _geometryFor(
+        _cachedContourAt(pair, 0.0, useAreaCorrectedPop),
+      );
+    }
+    if (effectiveT >= 1.0) {
+      return pair._toSettledGeometry ??= _geometryFor(
+        _cachedContourAt(pair, 1.0, useAreaCorrectedPop),
+      );
+    }
+    return _geometryFor(
+      _cachedContourAt(pair, effectiveT, useAreaCorrectedPop),
+    );
+  }
+
+  static _ContourGeometry _geometryFor(Contour contour) {
+    final ui.Path path = pathForContours(<Contour>[contour]);
+    return _ContourGeometry(contour, path, path.getBounds());
   }
 
   static Contour _contourAt(
@@ -1063,6 +1135,23 @@ class _ContourPair {
   // no-stale-cache guarantee `TextMorph._Slot`'s own lazy caches rely on.
   Contour? _fromSettledCache;
   Contour? _toSettledCache;
+
+  // Same rationale and lifetime as `_fromSettledCache`/`_toSettledCache`
+  // above, for `PathMorph._cachedGeometryAt`'s settled endpoints.
+  _ContourGeometry? _fromSettledGeometry;
+  _ContourGeometry? _toSettledGeometry;
+}
+
+/// A contour plus the [ui.Path] and bounds built from it, kept together so
+/// [PathMorph._solidsMinusHoles] can reuse an already-built `Path`/bounds
+/// for a settled contour instead of replaying its commands into a fresh
+/// `Path` and re-measuring it every frame — see
+/// [PathMorph._cachedGeometryAt].
+class _ContourGeometry {
+  _ContourGeometry(this.contour, this.path, this.bounds);
+  final Contour contour;
+  final ui.Path path;
+  final ui.Rect bounds;
 }
 
 /// Builds a [ui.Path] from a set of [contours] by wrapping them in a

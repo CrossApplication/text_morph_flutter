@@ -246,33 +246,17 @@ shape morphing).
   `MediaQuery.highContrast` is on; they default to `null` since `Morph` has
   no way to judge a given color's contrast on its own.
 - **Performance scales with contour/vertex count.** An actively
-  transitioning contour still re-runs its cubic lerp, winding computation,
-  and path-boolean compositing from scratch each frame — this is
-  comfortably fast for the short strings and moderate shape complexity
-  typical UI text/icon morphs involve, but a very long
-  `GlyphAlignment.wholePath` string or a very high-vertex-count
-  `ShapeSource` has no incremental-update path to fall back on for whatever
-  is still genuinely mid-transition at a given frame. Two layers of
-  settled-endpoint caching cover what *isn't* mid-transition: under
-  `byIndex`/`diff` with a non-zero `stagger`, a glyph already settled at one
-  end of its stagger window reuses its cached outline instead of
-  recompositing (see `TextMorph.pathAt`/`frameAt`'s doc comments); inside a
-  single `PathMorph`, a contour pair already settled at `0`/`1` — which
-  happens mid-transition too, for whichever role group `contourTimingOffset`
-  currently pins, including under `wholePath`'s single pooled slot — is
-  cached the same way (see `PathMorph`'s own "Performance" doc section).
-  Neither caches the compositing step itself (`_solidsMinusHoles` still
-  recombines every contour, settled or not, each frame). The one-time,
-  per-transition cost of building each glyph pair's `PathMorph` (contour
-  pairing/alignment, not the per-frame compositing — its hole-nesting test
-  also skips the expensive check outright for any two contours whose
-  bounding boxes don't even overlap) *can* be cached across repeated
-  transitions via `MorphCache`.
-
-  Beyond that caching, a few internal ceilings bound the worst case for
-  input sizes well past typical UI text/icon morphs — each falls back to a
-  cheaper approximation rather than letting cost grow unbounded. These are
-  implementation details, not currently exposed for configuration:
+  transitioning contour re-runs its cubic lerp, winding computation, and
+  path-boolean compositing from scratch every frame — fine for the short
+  strings and moderate shape complexity typical UI morphs involve, but a
+  very long `wholePath` string or high-vertex `ShapeSource` has no
+  incremental-update path for whatever is genuinely mid-transition. Settled
+  endpoints (a glyph done with its `stagger` window, a contour pair settled
+  at `0`/`1`) are cached and reused instead of recomposited each frame, and
+  a `PathMorph`'s one-time construction cost can itself be cached across
+  repeated transitions via `MorphCache`. A few internal ceilings also bound
+  the worst case for inputs well past typical use, falling back to a
+  cheaper approximation once exceeded:
 
   | Ceiling | Bound | Fallback once exceeded |
   |---|---|---|

@@ -127,6 +127,11 @@ Initial release.
   back to a cheaper approximation once exceeded — so a very long string,
   a high-vertex-count shape, or a very fine `sampleSpacing` can't block
   the UI thread with unbounded `O(n·m)`/`O(n²)`/`O(n³)` work.
+- `PathMorph`'s settled-endpoint contour cache (a contour pinned at `0`/`1`
+  mid-transition by `contourTimingOffset`) now also caches the `ui.Path`
+  and bounds built from that contour, so per-frame compositing
+  (`_solidsMinusHoles`) reuses them instead of replaying the same settled
+  contour's commands into a fresh `Path` and re-measuring it every frame.
 
 ### Known limitations
 
