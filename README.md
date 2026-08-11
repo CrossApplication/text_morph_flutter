@@ -225,23 +225,16 @@ shape morphing).
 ## Known limitations
 
 - **LTR text order only, plus opt-in mirroring for pure RTL scripts.**
-  `Morph` supports multiple lines (`\n` and `maxWidth` word-wrap via
-  `TextSource`) and `left`/`right`/`center`/`start`/`end`/`justify` alignment
-  via `textAlign`. Glyph order still always follows the font's left-to-right
-  advance widths by default, but `TextSource.rtlScript` opts a line into
-  mirrored rendering — reversed glyph order plus paired-punctuation swapping
-  (`()`/`[]`/`{}`/`<>`/`«»`/`‹›`) — which is honest and correct for a pure,
-  non-cursive right-to-left script (the realistic case: Hebrew) with no
-  embedded LTR run. This is deliberately narrower than real bidi: it's not
-  Unicode Bidi (UAX #9) reordering, so genuinely mixed-direction content (an
-  RTL sentence with an embedded Latin brand name or phone number) isn't
-  handled correctly, and it's not contextual shaping, so cursive/joining
-  scripts like Arabic, Farsi, or Urdu — which need each letter substituted
-  with its own initial/medial/final/isolated form — aren't either (the
-  underlying `glyph_path` font layer only supports ligature substitution, not
-  the contextual substitution or mark attachment those scripts need). Fully
-  general bidi/shaping text needs a different widget built around the same
-  `TextMorph`/`PathMorph` geometry layer.
+  Glyph order follows the font's left-to-right advance widths by default.
+  `TextSource.rtlScript` reverses glyph order and swaps paired punctuation
+  (`()`/`[]`/`{}`/`<>`/`«»`/`‹›`) for a line — correct for a pure,
+  non-cursive RTL script like Hebrew — and `TextSource.embedLtr` lets a
+  substring (e.g. a Latin brand name) keep its own glyph order within an
+  RTL line, though the caller must mark it manually (no automatic script
+  detection, no nesting). This isn't full Unicode Bidi (UAX #9) reordering
+  or contextual shaping, so cursive/joining scripts like Arabic, Farsi, or
+  Urdu — which need each letter substituted with its own initial/medial/
+  final/isolated form — aren't supported.
 - **Accessibility.** `Morph` exposes its current `target`'s text as a
   `Semantics` label (so a screen reader reads the string, same as it would
   for equivalent plain text — a `ShapeSource` target has no natural text of

@@ -53,6 +53,16 @@ Initial release.
   pairs similar enough per `dissimilarityThreshold` and the optional
   `matchedShapeDissimilarityThreshold`, cross-fade the rest).
 
+### Bidi text
+
+- `TextSource.embedLtr`, for marking a substring of `rtlScript` text as an
+  embedded left-to-right run (e.g. a Latin brand name or phone number inside
+  an otherwise-RTL sentence) — its own glyph order stays intact while it
+  still takes its place in the surrounding line's mirroring, the same as a
+  real bidi engine's left-to-right isolate. Wraps the text in the Unicode
+  left-to-right isolate pair (`U+2066`/`U+2069`), which `TextSource` strips
+  back out before layout.
+
 ### Styling & layout
 
 - `Morph.color`/`strokeColor`/`strokeWidth` morph over the same

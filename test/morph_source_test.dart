@@ -183,6 +183,71 @@ void main() {
       );
     });
 
+    test('embedLtr keeps a marked run\'s own glyph order intact (like a '
+        'Latin brand name embedded in an RTL sentence) while the rest of '
+        'the line still mirrors around it', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: 'AB${TextSource.embedLtr('CD')}EF',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(
+        elements.map((GlyphPathResult g) => g.sourceText).join(),
+        'FECDBA',
+      );
+    });
+
+    test('embedLtr does not mirror paired punctuation that sits outside '
+        'the marked run, even though the run itself moves as a block', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: '(${TextSource.embedLtr('BC')})',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), '(BC)');
+    });
+
+    test('an unclosed embedLtr run implicitly extends to the end of its '
+        'line, matching how a real bidi isolate closes at its containing '
+        'block\'s end', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: 'AB\u2066CD',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'CDBA');
+    });
+
+    test('embedLtr with no rtlScript is inert plumbing (the caller has no '
+        'reason to call it, but nothing breaks if they do outside of '
+        'rtlScript text) — the isolate markers just pass straight through '
+        'as ordinary (invisible, zero-advance) characters', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: 'AB${TextSource.embedLtr('CD')}EF',
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(
+        elements.map((GlyphPathResult g) => g.sourceText).join(),
+        'AB\u2066CD\u2069EF',
+      );
+    });
+
     test('referenceHeight overrides MorphSource\'s bare-fontSize default '
         'with the real ascender/descender-based single-line height', () {
       final double scale = _fontSize / font.unitsPerEm;

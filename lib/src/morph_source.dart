@@ -100,22 +100,36 @@ class TextSource extends MorphSource {
   /// counterpart. `false` (the default) renders [text] exactly as [font]'s
   /// left-to-right advance widths dictate, unchanged.
   ///
-  /// This is deliberately narrower than full Unicode Bidi (UAX #9): it
-  /// mirrors an entire line as one unit, so it's only correct for [text]
-  /// that is entirely the target RTL script with no embedded LTR run (a
-  /// Latin brand name, a phone number, ...) — genuinely mixed-direction
-  /// content needs real per-run bidi reordering, which this does not do.
-  /// It's also not contextual shaping: cursive/joining scripts like
-  /// Arabic, Farsi, or Urdu need each letter substituted with its own
-  /// initial/medial/final/isolated form depending on its neighbors, which
-  /// [font] has no support for (only ligature substitution) — so
-  /// [rtlScript] is honest and correct for Hebrew-like non-cursive RTL
-  /// scripts, not for those. Combining it with [maxWidth] wraps the
-  /// already-mirrored sequence, so wrap points won't necessarily land
-  /// where a true RTL layout would break — prefer explicit `\n` line
-  /// breaks over relying on [maxWidth]'s automatic wrapping for
-  /// [rtlScript] content.
+  /// A substring wrapped in [embedLtr] is treated as an embedded
+  /// left-to-right run — e.g. a Latin brand name or a phone number sitting
+  /// inside an otherwise-RTL line: its own characters keep their original
+  /// (unreversed, unmirrored) order, while still taking its place in the
+  /// surrounding line's reversal, the same as a real bidi engine's
+  /// left-to-right isolate. Unmarked text is still mirrored as one opaque
+  /// RTL unit exactly as before, so this is purely additive — nothing
+  /// changes for [text] that never calls [embedLtr].
+  ///
+  /// This is still deliberately narrower than full Unicode Bidi (UAX #9):
+  /// [embedLtr] only supports one explicitly-marked level (no nested
+  /// isolates), and it's the caller's job to mark embedded runs — there's
+  /// no automatic per-character script detection. It's also not contextual
+  /// shaping: cursive/joining scripts like Arabic, Farsi, or Urdu need each
+  /// letter substituted with its own initial/medial/final/isolated form
+  /// depending on its neighbors, which [font] has no support for (only
+  /// ligature substitution) — so [rtlScript] (with or without [embedLtr])
+  /// is honest and correct for Hebrew-like non-cursive RTL scripts, not for
+  /// those. Combining it with [maxWidth] wraps the already-mirrored
+  /// sequence, so wrap points won't necessarily land where a true RTL
+  /// layout would break — prefer explicit `\n` line breaks over relying on
+  /// [maxWidth]'s automatic wrapping for [rtlScript] content.
   final bool rtlScript;
+
+  /// Marks [text] as an embedded left-to-right run for [rtlScript] — see
+  /// there. Wraps it in the Unicode left-to-right isolate pair (`U+2066`
+  /// … `U+2069`), which [TextSource] strips back out (along with any
+  /// unmatched isolate marker) before laying the line out, so neither
+  /// character ever reaches [font]. A no-op outside of [rtlScript] text.
+  static String embedLtr(String text) => '\u2066$text\u2069';
 
   @override
   List<GlyphPathResult> resolveElements(
@@ -186,11 +200,53 @@ class TextSource extends MorphSource {
   static String _mirroredForRtl(String text) =>
       text.split('\n').map(_mirroredLine).join('\n');
 
+  // Left-to-Right Isolate / Pop Directional Isolate — see `embedLtr`.
+  static const int _lri = 0x2066;
+  static const int _pdi = 0x2069;
+
+  // Splits `line` into chunks alternating between plain (opaque-RTL) runs
+  // and `embedLtr`-marked runs, then emits the chunks in reverse order —
+  // same as the old whole-line reversal when there's exactly one chunk —
+  // reversing (and punctuation-mirroring) each plain chunk's own runes but
+  // leaving a marked chunk's runes in their original order, so it reads
+  // left-to-right in place within the otherwise-mirrored line. An LRI left
+  // unclosed by a PDI implicitly runs to the end of the line, matching how
+  // a real bidi isolate closes at its containing block's end.
   static String _mirroredLine(String line) {
+    final List<_BidiChunk> chunks = <_BidiChunk>[];
+    List<int> current = <int>[];
+    bool isolated = false;
+    for (final int rune in line.runes) {
+      if (!isolated && rune == _lri) {
+        if (current.isNotEmpty) {
+          chunks.add(_BidiChunk(current, isolated: false));
+        }
+        current = <int>[];
+        isolated = true;
+      } else if (isolated && rune == _pdi) {
+        chunks.add(_BidiChunk(current, isolated: true));
+        current = <int>[];
+        isolated = false;
+      } else {
+        current.add(rune);
+      }
+    }
+    if (current.isNotEmpty) {
+      chunks.add(_BidiChunk(current, isolated: isolated));
+    }
+
     final StringBuffer mirrored = StringBuffer();
-    for (final int rune in line.runes.toList().reversed) {
-      final String char = String.fromCharCode(rune);
-      mirrored.write(_bidiMirrorPairs[char] ?? char);
+    for (final _BidiChunk chunk in chunks.reversed) {
+      if (chunk.isolated) {
+        for (final int rune in chunk.runes) {
+          mirrored.write(String.fromCharCode(rune));
+        }
+      } else {
+        for (final int rune in chunk.runes.reversed) {
+          final String char = String.fromCharCode(rune);
+          mirrored.write(_bidiMirrorPairs[char] ?? char);
+        }
+      }
     }
     return mirrored.toString();
   }
@@ -245,6 +301,14 @@ class TextSource extends MorphSource {
 
   @override
   int get hashCode => Object.hash(font, text, maxWidth, rtlScript);
+}
+
+/// A run of runes from one `TextSource._mirroredLine` pass, tagged with
+/// whether it came from inside an `TextSource.embedLtr`-marked isolate.
+class _BidiChunk {
+  _BidiChunk(this.runes, {required this.isolated});
+  final List<int> runes;
+  final bool isolated;
 }
 
 /// A morph endpoint rendering a single arbitrary vector shape.
