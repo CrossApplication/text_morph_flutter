@@ -13,5 +13,6 @@ Expected filenames:
 - `ticker.gif` — Dashboard numeric ticker
 - `search-suggestion.gif` — Search suggestion
 - `quote-carousel.gif` — Quote/copy carousel
+- `app-logo.gif` — App logo reveal (shape-cloud burst into a large ShapeSource mark)
 
 Each should be ~480–560px wide, 3–6s per loop.

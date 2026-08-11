@@ -57,7 +57,11 @@ _Quote carousel — multi-line reflow across a changing line count._
 </tr>
 </table>
 
-All six demos live in `example/text_morph_demo` — see
+![App logo reveal — shape-cloud burst into a large ShapeSource mark](doc/media/app-logo.gif)
+
+_App logo reveal — shape-cloud burst into a large [`ShapeSource`](#key-concepts) mark._
+
+All seven demos live in `example/text_morph_demo` — see
 [Running the example app](#running-the-example-app) to try them yourself.
 
 ## Installation
