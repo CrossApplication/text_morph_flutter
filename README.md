@@ -236,16 +236,15 @@ shape morphing).
   Urdu — which need each letter substituted with its own initial/medial/
   final/isolated form — aren't supported.
 - **Accessibility.** `Morph` exposes its current `target`'s text as a
-  `Semantics` label (so a screen reader reads the string, same as it would
-  for equivalent plain text — a `ShapeSource` target has no natural text of
-  its own, but can supply one explicitly via its `semanticLabel`
-  parameter), respects the ambient `MediaQuery.textScaler` the same way
-  `Text` does, honors `MediaQuery.disableAnimations` ("reduce motion") by
-  completing a transition in a single frame instead of animating over
-  `duration`, and offers an opt-in `announceChanges` flag
-  (`Semantics.liveRegion`) for content that changes off-focus (e.g. a live
-  search preview). There's no dedicated handling for high-contrast mode
-  beyond the fill/stroke colors already being entirely caller-supplied.
+  `Semantics` label (or an explicit `semanticLabel` for a `ShapeSource`),
+  respects the ambient `MediaQuery.textScaler`, and honors
+  `MediaQuery.disableAnimations` ("reduce motion") by completing a
+  transition in a single frame. An opt-in `announceChanges` flag sets
+  `Semantics.liveRegion` for content that changes off-focus. The
+  `highContrastColor`/`highContrastStrokeColor`/`highContrastStrokeWidth`
+  fields, when set, replace `color`/`strokeColor`/`strokeWidth` while
+  `MediaQuery.highContrast` is on; they default to `null` since `Morph` has
+  no way to judge a given color's contrast on its own.
 - **Performance scales with contour/vertex count.** An actively
   transitioning contour still re-runs its cubic lerp, winding computation,
   and path-boolean compositing from scratch each frame — this is

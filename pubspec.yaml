@@ -4,6 +4,8 @@ description: >-
   glyph_path_flutter — animates one string's glyph outlines into another's.
 version: 1.0.0
 publish_to: 'none'
+homepage: https://github.com/CrossApplication/text_morph_flutter
+repository: https://github.com/CrossApplication/text_morph_flutter
 
 environment:
   sdk: '>=3.8.0 <4.0.0'

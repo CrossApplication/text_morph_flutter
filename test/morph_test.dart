@@ -105,11 +105,15 @@ void main() {
     Color color = const Color(0xFF000000),
     Color? strokeColor,
     double strokeWidth = 1.0,
+    Color? highContrastColor,
+    Color? highContrastStrokeColor,
+    double? highContrastStrokeWidth,
     Paint Function(ui.Rect bounds, double t)? paintBuilder,
     Paint Function(ui.Rect bounds, double t)? strokePaintBuilder,
     bool announceChanges = false,
     TextScaler? textScaler,
     bool disableAnimations = false,
+    bool highContrast = false,
     TextAlign textAlign = TextAlign.center,
     TextDirection? textDirection,
   }) {
@@ -123,16 +127,20 @@ void main() {
       color: color,
       strokeColor: strokeColor,
       strokeWidth: strokeWidth,
+      highContrastColor: highContrastColor,
+      highContrastStrokeColor: highContrastStrokeColor,
+      highContrastStrokeWidth: highContrastStrokeWidth,
       paintBuilder: paintBuilder,
       strokePaintBuilder: strokePaintBuilder,
       announceChanges: announceChanges,
       textAlign: textAlign,
     );
-    if (textScaler != null || disableAnimations) {
+    if (textScaler != null || disableAnimations || highContrast) {
       child = MediaQuery(
         data: const MediaQueryData().copyWith(
           textScaler: textScaler,
           disableAnimations: disableAnimations,
+          highContrast: highContrast,
         ),
         child: child,
       );
@@ -270,7 +278,7 @@ void main() {
         ascenderAtOldSize,
         reason:
             'at t=0 the displayed ascender must still match the old '
-            "fontSize the on-screen shape is actually at, not the new "
+            'fontSize the on-screen shape is actually at, not the new '
             "fontSize's — otherwise the vertical centering offset jumps "
             'immediately while the shape itself is still animating up '
             'from the old size',
@@ -789,6 +797,148 @@ void main() {
         expect(capturedT, isNotNull);
       },
     );
+
+    group('high contrast', () {
+      testWidgets(
+        'highContrastColor/highContrastStrokeColor/highContrastStrokeWidth '
+        'are ignored while MediaQuery.highContrast is off, matching plain '
+        'color/strokeColor/strokeWidth',
+        (WidgetTester tester) async {
+          const Color normal = Color(0xFF112233);
+          const Color highContrast = Color(0xFFFFFFFF);
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'A'),
+              color: normal,
+              highContrastColor: highContrast,
+              highContrastStrokeColor: const Color(0xFF000000),
+              highContrastStrokeWidth: 5.0,
+            ),
+          );
+          await tester.pump();
+
+          final _Frame frame = currentFrame(tester);
+          expect(frame.toColor, normal);
+          expect(frame.toStrokeColor, isNull);
+          expect(frame.toStrokeWidth, 1.0);
+        },
+      );
+
+      testWidgets(
+        'highContrastColor/highContrastStrokeColor/highContrastStrokeWidth '
+        'apply from the very first frame when MediaQuery.highContrast is '
+        'already on at mount, without animating away from the plain colors '
+        '(regression: MediaQuery.highContrast is unreadable in initState, '
+        'so the first-resolved value must not be treated as a color change)',
+        (WidgetTester tester) async {
+          const Color normal = Color(0xFF112233);
+          const Color highContrastColor = Color(0xFFFFFFFF);
+          const Color highContrastStroke = Color(0xFF000000);
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'A'),
+              color: normal,
+              highContrastColor: highContrastColor,
+              highContrastStrokeColor: highContrastStroke,
+              highContrastStrokeWidth: 5.0,
+              highContrast: true,
+            ),
+          );
+          await tester.pump();
+
+          final _Frame frame = currentFrame(tester);
+          expect(
+            frame.t,
+            1.0,
+            reason:
+                'already settled at mount, not animating in from the '
+                'plain color',
+          );
+          expect(frame.fromColor, highContrastColor);
+          expect(frame.toColor, highContrastColor);
+          expect(frame.fromStrokeColor, highContrastStroke);
+          expect(frame.toStrokeColor, highContrastStroke);
+          expect(frame.toStrokeWidth, 5.0);
+        },
+      );
+
+      testWidgets(
+        'MediaQuery.highContrast flipping on at runtime (no other field '
+        'changing) morphs from the plain colors to the highContrast* ones '
+        'over duration, the same way a plain color change does',
+        (WidgetTester tester) async {
+          const Color normal = Color(0xFF112233);
+          const Color highContrastColor = Color(0xFFFFFFFF);
+          final TextSource target = TextSource(font: font, text: 'A');
+
+          // Built directly (not via `buildApp`) so the `MediaQuery` ancestor
+          // is present in both pumps' widget trees — only `highContrast`
+          // inside its `MediaQueryData` changes between them. `buildApp`
+          // only inserts that ancestor when one of its MediaQuery-related
+          // params is set, so toggling `highContrast` through it would
+          // insert a brand-new `MediaQuery` widget between pumps, which
+          // changes the tree shape enough that Flutter discards and
+          // recreates `Morph`'s whole state instead of updating it in
+          // place — masking the very runtime-flip behavior under test.
+          Widget buildWithHighContrast(bool highContrast) {
+            return MaterialApp(
+              home: SizedBox(
+                width: 400,
+                height: 400,
+                child: MediaQuery(
+                  data: const MediaQueryData().copyWith(
+                    highContrast: highContrast,
+                  ),
+                  child: Morph(
+                    font: font,
+                    target: target,
+                    fontSize: _fontSize,
+                    color: normal,
+                    highContrastColor: highContrastColor,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          await tester.pumpWidget(buildWithHighContrast(false));
+          await tester.pump();
+          expect(currentFrame(tester).t, 1.0);
+          expect(currentFrame(tester).toColor, normal);
+
+          await tester.pumpWidget(buildWithHighContrast(true));
+          await tester.pump();
+          expect(
+            currentFrame(tester).t,
+            0.0,
+            reason: 'highContrast switching on alone should start a morph',
+          );
+          expect(currentFrame(tester).fromColor, normal);
+          expect(currentFrame(tester).toColor, highContrastColor);
+
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(currentFrame(tester).t, 1.0);
+        },
+      );
+
+      testWidgets(
+        'highContrastStrokeColor can add an outline under high contrast to '
+        'a shape that is otherwise strokeless',
+        (WidgetTester tester) async {
+          const Color outline = Color(0xFF000000);
+          await tester.pumpWidget(
+            buildApp(
+              target: TextSource(font: font, text: 'A'),
+              highContrastStrokeColor: outline,
+              highContrast: true,
+            ),
+          );
+          await tester.pump();
+
+          expect(currentFrame(tester).toStrokeColor, outline);
+        },
+      );
+    });
 
     group('ShapeSource target', () {
       testWidgets(

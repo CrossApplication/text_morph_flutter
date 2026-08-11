@@ -46,6 +46,9 @@ class Morph extends StatefulWidget {
     this.color = const Color(0xFF000000),
     this.strokeColor,
     this.strokeWidth = 1.0,
+    this.highContrastColor,
+    this.highContrastStrokeColor,
+    this.highContrastStrokeWidth,
     this.paintBuilder,
     this.strokePaintBuilder,
     this.duration = const Duration(milliseconds: 400),
@@ -56,7 +59,11 @@ class Morph extends StatefulWidget {
     this.announceChanges = false,
     this.cache,
     this.textAlign = TextAlign.center,
-  }) : assert(strokeWidth > 0, 'strokeWidth must be positive');
+  }) : assert(strokeWidth > 0, 'strokeWidth must be positive'),
+       assert(
+         highContrastStrokeWidth == null || highContrastStrokeWidth > 0,
+         'highContrastStrokeWidth must be positive',
+       );
 
   /// The parsed font providing glyph outlines and reference line metrics.
   final Font font;
@@ -85,6 +92,34 @@ class Morph extends StatefulWidget {
   /// Stroke width used while a stroke is painted (see [strokeColor],
   /// [strokePaintBuilder]). Morphs the same way [color] does.
   final double strokeWidth;
+
+  /// Fill color used instead of [color] whenever the platform's "increase
+  /// contrast" accessibility setting is on (`MediaQuery.highContrast`) — the
+  /// iOS "Increase Contrast" setting, or an Android/desktop equivalent.
+  /// Morphs the same way [color] does, including a runtime flip of the
+  /// setting itself (treated as just another color change, resynced
+  /// mid-transition the same way an interrupted [color] change already is).
+  /// `null` (the default) never overrides [color], matching this widget's
+  /// behavior before this field existed — unlike [duration] shortening under
+  /// "reduce motion", [Morph] has no way to tell on its own whether a given
+  /// [color] already has enough contrast against whatever it's painted over,
+  /// so this is opt-in rather than automatic. Ignored when [paintBuilder] is
+  /// set, the same way [color] is.
+  final Color? highContrastColor;
+
+  /// Stroke color used instead of [strokeColor] under the same condition as
+  /// [highContrastColor]. Since `null` is a valid [strokeColor] (no stroke),
+  /// setting only this field is enough to add an outline under high contrast
+  /// to a shape that's otherwise strokeless — often the more useful
+  /// treatment, since a defined edge stays legible even where
+  /// [highContrastColor]'s fill ends up close in luminance to the
+  /// background. `null` (the default) never overrides [strokeColor]. Ignored
+  /// when [strokePaintBuilder] is set, the same way [strokeColor] is.
+  final Color? highContrastStrokeColor;
+
+  /// Stroke width used instead of [strokeWidth] under the same condition as
+  /// [highContrastColor]. `null` (the default) never overrides [strokeWidth].
+  final double? highContrastStrokeWidth;
 
   /// Builds the [Paint] used to fill the glyph outlines, given the bounds
   /// (in the same coordinate space as the outlines themselves) of whatever
@@ -200,6 +235,14 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   // resolved value to catch a `Directionality`-only change (affecting
   // `start`/`end`/`justify` text) with no other widget field involved.
   late gp.TextAlign _resolvedLineAlign;
+  // Whether the first `didChangeDependencies` call (guaranteed to precede
+  // the first `build()`, same as `_resolvedLineAlign`'s placeholder above)
+  // has run yet. `MediaQuery.highContrast` isn't safe to read in `initState`
+  // either, so `_fromColor`/`_toColor` etc. start out as an unresolved guess
+  // (plain `widget.color` et al., ignoring high contrast) there; this flags
+  // the one time that guess should be corrected in place rather than treated
+  // as a color change to animate away from (see `didChangeDependencies`).
+  bool _colorDependenciesInitialized = false;
   // The line-metrics transition's endpoints — mirror `_fromColor`/`_toColor`
   // below rather than a single fixed value, so the vertical centering offset
   // (derived from these in `build()`) animates in step with the shape's own
@@ -225,6 +268,26 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
 
   double _resolvedFontSize(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(widget.fontSize);
+
+  // Read fresh rather than cached, same rationale as `_resolvedDuration`
+  // below — the platform setting can flip at runtime independently of any
+  // `Morph` field.
+  Color _resolvedColor(BuildContext context) =>
+      MediaQuery.of(context).highContrast && widget.highContrastColor != null
+      ? widget.highContrastColor!
+      : widget.color;
+
+  Color? _resolvedStrokeColor(BuildContext context) =>
+      MediaQuery.of(context).highContrast &&
+          widget.highContrastStrokeColor != null
+      ? widget.highContrastStrokeColor
+      : widget.strokeColor;
+
+  double _resolvedStrokeWidth(BuildContext context) =>
+      MediaQuery.of(context).highContrast &&
+          widget.highContrastStrokeWidth != null
+      ? widget.highContrastStrokeWidth!
+      : widget.strokeWidth;
 
   // See `duration`'s doc comment — `disableAnimations` is the platform-level
   // "reduce motion" setting (iOS Reduce Motion, Android Remove animations,
@@ -307,15 +370,39 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       widget.textAlign,
       Directionality.of(context),
     );
+    final Color resolvedColor = _resolvedColor(context);
+    final Color? resolvedStrokeColor = _resolvedStrokeColor(context);
+    final double resolvedStrokeWidth = _resolvedStrokeWidth(context);
+    if (!_colorDependenciesInitialized) {
+      // Corrects `initState`'s unresolved guess in place — see
+      // `_colorDependenciesInitialized`'s doc comment — rather than letting
+      // the `colorChanged` check below treat it as a color change to
+      // animate away from on the very first frame.
+      _colorDependenciesInitialized = true;
+      _fromColor = resolvedColor;
+      _toColor = resolvedColor;
+      _fromStrokeColor = resolvedStrokeColor;
+      _toStrokeColor = resolvedStrokeColor;
+      _fromStrokeWidth = resolvedStrokeWidth;
+      _toStrokeWidth = resolvedStrokeWidth;
+    }
+    final bool colorChanged =
+        resolvedColor != _toColor ||
+        resolvedStrokeColor != _toStrokeColor ||
+        resolvedStrokeWidth != _toStrokeWidth;
     if (resolvedFontSize == _morphFontSize &&
-        resolvedLineAlign == _resolvedLineAlign) {
+        resolvedLineAlign == _resolvedLineAlign &&
+        !colorChanged) {
       return;
     }
     _rebuildFor(
       resolvedFontSize: resolvedFontSize,
       resolvedLineAlign: resolvedLineAlign,
+      resolvedColor: resolvedColor,
+      resolvedStrokeColor: resolvedStrokeColor,
+      resolvedStrokeWidth: resolvedStrokeWidth,
       targetChanged: false,
-      colorChanged: false,
+      colorChanged: colorChanged,
     );
   }
 
@@ -343,11 +430,18 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     final bool lineAlignChanged = resolvedLineAlign != _resolvedLineAlign;
     // Compared against `_toColor` etc. (the color last intended), not
     // `oldWidget`, for the same reason `targetChanged` above is compared
-    // against `_displayedTarget` — see its comment.
+    // against `_displayedTarget` — see its comment. Resolved through
+    // `_resolvedColor` etc. (not read as plain `widget.color`) so a
+    // `highContrastColor`/`highContrastStrokeColor`/`highContrastStrokeWidth`
+    // taking effect or lapsing — via `MediaQuery.highContrast` flipping, not
+    // just these fields changing — is caught the same way.
+    final Color resolvedColor = _resolvedColor(context);
+    final Color? resolvedStrokeColor = _resolvedStrokeColor(context);
+    final double resolvedStrokeWidth = _resolvedStrokeWidth(context);
     final bool colorChanged =
-        widget.color != _toColor ||
-        widget.strokeColor != _toStrokeColor ||
-        widget.strokeWidth != _toStrokeWidth;
+        resolvedColor != _toColor ||
+        resolvedStrokeColor != _toStrokeColor ||
+        resolvedStrokeWidth != _toStrokeWidth;
     final bool needsRebuild =
         targetChanged ||
         metricsChanged ||
@@ -361,6 +455,9 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       _rebuildFor(
         resolvedFontSize: resolvedFontSize,
         resolvedLineAlign: resolvedLineAlign,
+        resolvedColor: resolvedColor,
+        resolvedStrokeColor: resolvedStrokeColor,
+        resolvedStrokeWidth: resolvedStrokeWidth,
         targetChanged: targetChanged,
         colorChanged: colorChanged,
       );
@@ -380,6 +477,9 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   void _rebuildFor({
     required double resolvedFontSize,
     required gp.TextAlign resolvedLineAlign,
+    required Color resolvedColor,
+    required Color? resolvedStrokeColor,
+    required double resolvedStrokeWidth,
     required bool targetChanged,
     required bool colorChanged,
   }) {
@@ -435,9 +535,9 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     _fromStrokeWidth = interrupting
         ? _lerpD(_fromStrokeWidth, _toStrokeWidth, _curved.value)
         : _toStrokeWidth;
-    _toColor = widget.color;
-    _toStrokeColor = widget.strokeColor;
-    _toStrokeWidth = widget.strokeWidth;
+    _toColor = resolvedColor;
+    _toStrokeColor = resolvedStrokeColor;
+    _toStrokeWidth = resolvedStrokeWidth;
     // Only (re)start the animation if there's actually a transition to
     // play — a bare option/fontSize change landing while at rest
     // (`from == to == widget.target` above) should just re-bake the

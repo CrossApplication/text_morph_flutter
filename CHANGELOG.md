@@ -95,6 +95,13 @@ Initial release.
   over `duration`.
 - `Morph.announceChanges`, an opt-in flag (`Semantics.liveRegion`) for a
   `target` change that happens off-focus, e.g. a live search preview.
+- `Morph.highContrastColor`/`highContrastStrokeColor`/`highContrastStrokeWidth`,
+  opt-in overrides for `color`/`strokeColor`/`strokeWidth` that take effect
+  while the platform's "increase contrast" setting
+  (`MediaQuery.highContrast`) is on — including a runtime flip of the
+  setting itself, morphed the same way a plain color change is.
+  `highContrastStrokeColor` alone can add an outline under high contrast to
+  a shape that's otherwise strokeless.
 
 ### Performance & caching
 
