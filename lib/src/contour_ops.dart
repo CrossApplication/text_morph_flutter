@@ -299,7 +299,8 @@ CubicContour decimateToMaxSegments(CubicContour contour, int maxSegments) {
   final List<Offset> vertices = contour.vertices;
   final int stride = (n / maxSegments).ceil();
   final List<Offset> kept = <Offset>[
-    for (int i = 0; i < n; i += stride) vertices[i],
+    for (int i = 0; i < n; i += stride)
+      _mostSalientVertex(vertices, i, math.min(i + stride, n)),
   ];
   final Offset start = kept.first;
   final List<CubicSegment> segments = <CubicSegment>[
@@ -308,6 +309,54 @@ CubicContour decimateToMaxSegments(CubicContour contour, int maxSegments) {
     CubicSegment(kept.last, start, start),
   ];
   return CubicContour(start, segments);
+}
+
+/// Within `[start, end)`, picks the vertex farthest from the chord
+/// connecting the window's own first and last vertex, rather than always
+/// [start] itself. A deep, sharp concave notch inside a window is exactly
+/// the kind of feature a straight chord cuts furthest from, so preferring
+/// it keeps the decimated outline closer to the original silhouette and
+/// makes a straight join across a skipped notch — which can cross other
+/// kept segments and self-intersect — considerably less likely, at the
+/// same O(n) cost as the naive first-vertex pick it replaces.
+Offset _mostSalientVertex(List<Offset> vertices, int start, int end) {
+  final Offset a = vertices[start];
+  if (end - start <= 1) return a;
+  final Offset chord = vertices[end - 1] - a;
+  final double chordLengthSquared = chord.dx * chord.dx + chord.dy * chord.dy;
+  if (chordLengthSquared == 0) return a;
+  Offset best = a;
+  double bestDistanceSquared = -1;
+  for (int i = start; i < end; i++) {
+    final Offset toVertex = vertices[i] - a;
+    final double cross = toVertex.dx * chord.dy - toVertex.dy * chord.dx;
+    final double distanceSquared = cross * cross / chordLengthSquared;
+    if (distanceSquared > bestDistanceSquared) {
+      bestDistanceSquared = distanceSquared;
+      best = vertices[i];
+    }
+  }
+  return best;
+}
+
+/// Applies [transform] to [contour]'s commands and recomputes winding
+/// direction and signed area from the result, rather than carrying the
+/// original values over — necessary whenever [transform] might flip the
+/// contour's orientation (a Y-flip, or a scale by a negative or
+/// non-uniform factor), unlike a pure translation, which preserves both
+/// and so has no need for this.
+Contour transformedContour(
+  Contour contour,
+  List<PathCommand> Function(List<PathCommand>) transform,
+) {
+  final List<PathCommand> commands = transform(contour.commands);
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
 }
 
 /// Finds the cyclic rotation of [b] whose vertices best line up with [a]'s,

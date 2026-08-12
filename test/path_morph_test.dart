@@ -85,6 +85,21 @@ void main() {
       expect(morph.pathAt(1).getBounds(), const ui.Rect.fromLTRB(5, 5, 15, 15));
     });
 
+    test('a t outside [0, 1] (from an overshoot animation curve like '
+        'Curves.elasticOut) keeps extrapolating a matched pair past its '
+        'endpoint instead of snapping to the cached settled shape '
+        '(regression: the settled-cache check used to treat any t <= 0 or '
+        '>= 1 as settled, not just exactly 0 or 1)', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 20, 20)];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      expect(morph.pathAt(1.0).getBounds().right, 20);
+      expect(morph.pathAt(1.2).getBounds().right, greaterThan(20));
+      expect(morph.pathAt(0.0).getBounds().right, 10);
+      expect(morph.pathAt(-0.2).getBounds().right, lessThan(10));
+    });
+
     test('a contour missing from "to" shrinks to a point by t=1', () {
       final List<Contour> from = <Contour>[
         _squareContour(0, 0, 10, 10),
@@ -792,6 +807,33 @@ void main() {
             'no contour should be caught mid-flight crossing the '
             'canvas between the two clusters',
       );
+    });
+
+    test('a contour with non-finite (NaN/Infinity) coordinates does not '
+        'crash proximity matching, instead of poisoning the whole role '
+        "group's cost matrix and throwing on the -1 sentinel index "
+        '(regression)', () {
+      final List<PathCommand> nanCommands = <PathCommand>[
+        MoveTo(double.nan, double.nan),
+        LineTo(double.nan, double.nan),
+        LineTo(double.nan, double.nan),
+        ClosePath(),
+      ];
+      final Contour nanContour = Contour(
+        commands: nanCommands,
+        winding: WindingDirection.clockwise,
+        signedArea: double.nan,
+      );
+      final List<Contour> from = <Contour>[
+        nanContour,
+        _squareContour(100, 100, 110, 110),
+      ];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _squareContour(100, 100, 108, 108),
+      ];
+
+      expect(() => PathMorph(from: from, to: to).pathAt(0.5), returnsNormally);
     });
 
     group('large contour counts', () {

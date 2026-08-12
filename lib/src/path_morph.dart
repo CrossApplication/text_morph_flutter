@@ -423,20 +423,24 @@ class PathMorph {
     double effectiveT,
     bool useAreaCorrectedPop,
   ) {
-    if (effectiveT <= 0.0) {
+    if (effectiveT == 0.0) {
       return pair._fromSettledCache ??= _contourAt(
         pair,
         0.0,
         useAreaCorrectedPop,
       );
     }
-    if (effectiveT >= 1.0) {
+    if (effectiveT == 1.0) {
       return pair._toSettledCache ??= _contourAt(
         pair,
         1.0,
         useAreaCorrectedPop,
       );
     }
+    // Anything else — including t < 0.0 or t > 1.0 from an overshoot
+    // curve like Curves.elasticOut — is genuinely still in motion and
+    // must recompute rather than snap to a cached endpoint shape, or
+    // the caller's requested overshoot/bounce would silently vanish.
     return _contourAt(pair, effectiveT, useAreaCorrectedPop);
   }
 
@@ -452,12 +456,12 @@ class PathMorph {
     double effectiveT,
     bool useAreaCorrectedPop,
   ) {
-    if (effectiveT <= 0.0) {
+    if (effectiveT == 0.0) {
       return pair._fromSettledGeometry ??= _geometryFor(
         _cachedContourAt(pair, 0.0, useAreaCorrectedPop),
       );
     }
-    if (effectiveT >= 1.0) {
+    if (effectiveT == 1.0) {
       return pair._toSettledGeometry ??= _geometryFor(
         _cachedContourAt(pair, 1.0, useAreaCorrectedPop),
       );
@@ -840,16 +844,16 @@ class PathMorph {
     }
 
     final List<ui.Offset> fromCentroids = <ui.Offset>[
-      for (final Contour c in fromGroup) _centroidOf(c),
+      for (final Contour c in fromGroup) _sanitizedOffset(_centroidOf(c)),
     ];
     final List<ui.Offset> toCentroids = <ui.Offset>[
-      for (final Contour c in toGroup) _centroidOf(c),
+      for (final Contour c in toGroup) _sanitizedOffset(_centroidOf(c)),
     ];
     final List<double> fromAreas = <double>[
-      for (final Contour c in fromGroup) c.signedArea.abs(),
+      for (final Contour c in fromGroup) _sanitizedArea(c.signedArea.abs()),
     ];
     final List<double> toAreas = <double>[
-      for (final Contour c in toGroup) c.signedArea.abs(),
+      for (final Contour c in toGroup) _sanitizedArea(c.signedArea.abs()),
     ];
     // A length scale to make centroid distance (pixels) commensurate with
     // area difference ratio (dimensionless): sqrt(area) is itself a
@@ -893,6 +897,13 @@ class PathMorph {
             bestJ = j;
           }
         }
+      }
+      if (bestI == -1 || bestJ == -1) {
+        // Every remaining candidate's cost was non-finite despite the
+        // sanitization above; fall back to the first unused indices
+        // rather than indexing with the -1 sentinel.
+        bestI = fromUsed.indexOf(false);
+        bestJ = toUsed.indexOf(false);
       }
       matches.add((bestI, bestJ));
       fromUsed[bestI] = true;
@@ -947,6 +958,16 @@ class PathMorph {
 
   static ui.Offset _centroidOf(Contour c) =>
       _averageOf(cubicContourFromContour(c).vertices);
+
+  // A malformed contour (e.g. caller-supplied NaN/Infinity coordinates)
+  // must not poison the shared `largestArea`/`scale` normalization used
+  // by every pair's cost below — one bad contour would otherwise turn
+  // the whole role group's cost matrix to NaN and starve the greedy
+  // matcher of any comparable candidate.
+  static double _sanitizedArea(double area) => area.isFinite ? area : 0.0;
+
+  static ui.Offset _sanitizedOffset(ui.Offset offset) =>
+      offset.dx.isFinite && offset.dy.isFinite ? offset : ui.Offset.zero;
 
   // Grid resolution for `_shapeDissimilarity`'s silhouette-overlap sampling
   // — coarse enough to stay cheap at construction time (a fixed

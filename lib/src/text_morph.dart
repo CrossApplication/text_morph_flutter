@@ -545,7 +545,7 @@ class TextMorph {
     // two completely different shapes.
     final List<int> state = <int>[
       for (final double effectiveT in effectiveTs)
-        effectiveT <= 0.0 ? 1 : (effectiveT >= 1.0 ? 2 : 0),
+        effectiveT == 0.0 ? 1 : (effectiveT == 1.0 ? 2 : 0),
     ];
 
     ui.Path? settledUnion;
@@ -778,6 +778,19 @@ class TextMorph {
       // contours directly. A single-line source always bakes a zero shift,
       // so this is a no-op there — identical keys, same cache hit rate as
       // before multi-line support existed.
+      //
+      // `effectiveWobbleSeed` folds in the slot index (see above), which
+      // would otherwise make the same glyph pair miss the cache purely
+      // because it landed in a different slot — defeating exactly the
+      // cross-transition reuse this cache exists for. It's only folded
+      // into the key when `selfWobbleDetour` is actually non-zero:
+      // `PathMorph` never draws from its seeded `Random` otherwise (see
+      // `PathMorph._buildDetour`'s `selfWobbleDetour != 0` guard), so the
+      // built geometry is identical for any seed and the slot-derived
+      // value must not fragment the cache key.
+      final int cacheWobbleSeed = options.selfWobbleDetour == 0
+          ? 0
+          : effectiveWobbleSeed;
       final Object key = (
         fromFont,
         toFont,
@@ -791,7 +804,7 @@ class TextMorph {
         options.contourTimingOffset,
         options.useAreaCorrectedPop,
         options.selfWobbleDetour,
-        effectiveWobbleSeed,
+        cacheWobbleSeed,
       );
       return cache.getOrBuild(key, build);
     }
@@ -1102,7 +1115,17 @@ class _Slot {
 
   double windowed(double t) {
     if (windowEnd <= windowBegin) return t < windowBegin ? 0.0 : 1.0;
-    return ((t - windowBegin) / (windowEnd - windowBegin)).clamp(0.0, 1.0);
+    final double raw = (t - windowBegin) / (windowEnd - windowBegin);
+    // An overshoot curve (e.g. Curves.elasticOut) can drive the
+    // whole-string `t` outside [0, 1]. Only a slot whose own stagger
+    // window actually reaches that edge of the whole-string timeline —
+    // windowEnd == 1 for an overshoot past 1, windowBegin == 0 for an
+    // undershoot below 0 — should keep extrapolating past its own
+    // endpoint; a slot whose window already closed before that edge has
+    // genuinely finished and must still settle at 0/1, not re-open.
+    if (t > 1.0 && windowEnd == 1.0) return raw;
+    if (t < 0.0 && windowBegin == 0.0) return raw;
+    return raw.clamp(0.0, 1.0);
   }
 
   // Lazily-built, mutable caches for [localPathAt] — see there. Always
@@ -1127,12 +1150,14 @@ class _Slot {
   /// letting every settled call — regardless of the caller's own
   /// floating-point rounding — share the same cached instance.
   ui.Path localPathAt(double effectiveT, double pulseScale) {
-    if (effectiveT <= 0.0) {
+    if (effectiveT == 0.0) {
       return _fromLocalPathCache ??= _buildLocalPath(0.0, 1.0);
     }
-    if (effectiveT >= 1.0) {
+    if (effectiveT == 1.0) {
       return _toLocalPathCache ??= _buildLocalPath(1.0, 1.0);
     }
+    // Anything else — including effectiveT < 0.0 or > 1.0 from an
+    // overshoot curve — is genuinely still in motion; see [windowed].
     return _buildLocalPath(effectiveT, pulseScale);
   }
 

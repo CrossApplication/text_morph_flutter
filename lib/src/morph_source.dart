@@ -6,7 +6,9 @@ library;
 import 'dart:ui' as ui;
 
 import 'package:glyph_path/glyph_path.dart';
+import 'package:meta/meta.dart';
 
+import 'contour_ops.dart';
 import 'path_sampling.dart';
 
 /// One endpoint of a morph transition.
@@ -36,6 +38,7 @@ abstract class MorphSource {
   ///
   /// Internal to `text_morph_flutter`'s morph-building pipeline — not meant
   /// to be called directly by library users.
+  @internal
   List<GlyphPathResult> resolveElements(
     double fontSize, {
     required TextAlign textAlign,
@@ -451,25 +454,19 @@ class ShapeSource extends MorphSource {
   // Shifts the contour so (originX, originY) lands on (0, 0) — left edge at
   // x=0, lowest point resting on the baseline at y=0, matching how a real
   // (non-descending) glyph sits relative to its own positionX/advanceWidth
-  // box — then scales by [factor]. Winding/area are recomputed from the
-  // transformed commands
-  // rather than carried over, since flipY (applied earlier, if requested)
-  // and this shift can each flip a contour's orientation.
+  // box — then scales by [factor]. Winding/area are recomputed (see
+  // transformedContour) rather than carried over, since flipY (applied
+  // earlier, if requested) and this shift can each flip a contour's
+  // orientation.
   static Contour _fitted(
     Contour contour,
     double originX,
     double originY,
     double factor,
   ) {
-    final List<PathCommand> commands = contour.commands
-        .translate(-originX, -originY)
-        .scale(factor);
-    final ({WindingDirection winding, double signedArea}) w =
-        computeWindingResult(commands);
-    return Contour(
-      commands: commands,
-      winding: w.winding,
-      signedArea: w.signedArea,
+    return transformedContour(
+      contour,
+      (List<PathCommand> c) => c.translate(-originX, -originY).scale(factor),
     );
   }
 

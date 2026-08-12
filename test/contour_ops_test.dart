@@ -102,6 +102,41 @@ void main() {
       // Still a closed loop with distinct vertices, not a degenerate point.
       expect(decimated.vertices.toSet().length, greaterThan(1));
     });
+
+    test('keeps a deep notch that falls strictly inside one decimation '
+        "window, instead of always the window's arbitrary first vertex "
+        '(regression: naive uniform-stride decimation could skip a sharp '
+        'notch entirely and connect straight across it, self-intersecting '
+        'the decimated outline)', () {
+      const int sides = 400;
+      const Offset notchTip = Offset(0.1, 0.1);
+      final List<PathCommand> commands = <PathCommand>[MoveTo(10, 0)];
+      for (int i = 1; i < sides; i++) {
+        final double angle = 2 * math.pi * i / sides;
+        commands.add(LineTo(10 * math.cos(angle), 10 * math.sin(angle)));
+        if (i == 5) {
+          // A deep spike toward the center, inserted between two
+          // adjacent near-circumference vertices so it lands well
+          // inside the first decimation window rather than on a kept
+          // stride index.
+          commands.add(LineTo(notchTip.dx, notchTip.dy));
+        }
+      }
+      commands.add(ClosePath());
+      final CubicContour contour = cubicContourFromContour(
+        _contourFromCommands(commands),
+      );
+
+      final CubicContour decimated = decimateToMaxSegments(contour, 40);
+
+      expect(
+        decimated.vertices.any((Offset v) => (v - notchTip).distance < 1.0),
+        isTrue,
+        reason:
+            'the notch tip is the most salient vertex in its window and '
+            'should survive decimation instead of being silently dropped',
+      );
+    });
   });
 
   group('reversedCubicContour', () {

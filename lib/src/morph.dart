@@ -13,6 +13,7 @@ import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 // `_resolveLineAlign`), not Flutter's richer one.
 import 'package:glyph_path/glyph_path.dart' as gp show TextAlign;
 
+import 'contour_ops.dart';
 import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
@@ -146,13 +147,24 @@ class Morph extends StatefulWidget {
   /// cross-fading glyph's fade progress is applied by compositing through a
   /// translucent layer around whatever [Paint] this builds, so arbitrary
   /// paints (not just solid colors) fade correctly.
+  ///
+  /// The painter's `shouldRepaint` compares this field with plain `==`, the
+  /// same caveat [MorphOptions.staggerCurve] documents for [Curve]: a
+  /// *new*, non-`const`-foldable closure built fresh on every `build()`
+  /// (the common way to write one inline, e.g. capturing some other widget
+  /// state) never compares equal to the previous one, forcing a repaint on
+  /// every rebuild even once the morph has settled. Assign a single,
+  /// stable function (a top-level/static function, or a closure stored in
+  /// `State` rather than recreated in `build()`) if that repaint cost
+  /// matters for your use case.
   final Paint Function(Rect bounds, double t)? paintBuilder;
 
   /// Builds the [Paint] used to stroke the glyph outlines, the same way
   /// [paintBuilder] does for the fill — drawn on top of it, given the same
   /// bounds and progress `t`. `null` (the default) strokes flatly with
   /// [strokeColor] instead, or draws no stroke at all when [strokeColor] is
-  /// also `null`.
+  /// also `null`. Subject to the same closure-identity caveat [paintBuilder]
+  /// documents.
   final Paint Function(Rect bounds, double t)? strokePaintBuilder;
 
   /// Duration of the morph animation triggered by a [target] change.
@@ -831,6 +843,12 @@ class _MorphPainter extends CustomPainter {
     canvas.restore();
   }
 
+  // paintBuilder/strokePaintBuilder are compared by reference below (plain
+  // `==`, as any function value is) — see the caveat documented on
+  // `Morph.paintBuilder`: a non-`const`-foldable closure rebuilt every
+  // `build()` never compares equal to its predecessor, so this forces a
+  // repaint on every rebuild rather than only when the paint actually
+  // changes.
   @override
   bool shouldRepaint(covariant _MorphPainter oldDelegate) =>
       oldDelegate.morph != morph ||
@@ -903,13 +921,9 @@ class _InterpolatedSnapshot extends MorphSource {
   }
 
   static Contour _scaledContour(Contour contour, double factor) {
-    final List<PathCommand> commands = contour.commands.scale(factor);
-    final ({WindingDirection winding, double signedArea}) w =
-        computeWindingResult(commands);
-    return Contour(
-      commands: commands,
-      winding: w.winding,
-      signedArea: w.signedArea,
+    return transformedContour(
+      contour,
+      (List<PathCommand> c) => c.scale(factor),
     );
   }
 }

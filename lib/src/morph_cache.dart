@@ -3,6 +3,7 @@
 library;
 
 import 'package:cacherine/cacherine.dart';
+import 'package:meta/meta.dart';
 
 import 'path_morph.dart';
 
@@ -54,6 +55,7 @@ class MorphCache {
   /// [key] is an internal cache-key value built by [TextMorph.between] from
   /// everything a [PathMorph] for one glyph pair actually depends on — not
   /// meant to be constructed by callers.
+  @internal
   PathMorph getOrBuild(Object key, PathMorph Function() build) {
     return _cache.getOrSet(key, build);
   }

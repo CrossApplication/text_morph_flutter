@@ -112,6 +112,38 @@ void main() {
       expect(cache.size, 2);
     });
 
+    test('reuses a cached PathMorph for the same glyph pair regardless of '
+        'which slot index it lands in, under the default (zero) '
+        'selfWobbleDetour (regression: the cache key used to fold in a '
+        'slot-index-derived wobble seed unconditionally, even though '
+        'PathMorph never draws from it unless selfWobbleDetour is nonzero — '
+        'so the same "8" -> "9" pair recurring at a different digit-ticker '
+        'position missed the cache it was built for)', () {
+      final MorphCache cache = MorphCache();
+
+      // "8" -> "9" as the sole (slot index 0) glyph.
+      TextMorph(
+        font: font,
+        from: '8',
+        to: '9',
+        fontSize: _fontSize,
+        cache: cache,
+      );
+      expect(cache.size, 1);
+
+      // "18" -> "19": a new "1" -> "1" pair at slot 0, plus the *same*
+      // "8" -> "9" pair again, now at slot 1. Total distinct pairs is
+      // still 2 ("1"->"1", "8"->"9"), not 3.
+      TextMorph(
+        font: font,
+        from: '18',
+        to: '19',
+        fontSize: _fontSize,
+        cache: cache,
+      );
+      expect(cache.size, 2);
+    });
+
     test('keys on fontSize, not just the glyph pair', () {
       final MorphCache cache = MorphCache();
       TextMorph(

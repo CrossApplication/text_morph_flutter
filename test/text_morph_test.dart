@@ -357,6 +357,27 @@ void main() {
       },
     );
 
+    test('a t outside [0, 1] (from an overshoot animation curve) keeps '
+        'extrapolating an unstaggered morph instead of snapping every slot '
+        'to its flat endpoint shape (regression: _Slot.windowed used to '
+        'clamp to [0, 1] unconditionally, discarding any overshoot before '
+        "it ever reached PathMorph's own extrapolation)", () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'l',
+        to: 'H',
+        fontSize: _fontSize,
+      );
+
+      final double atEnd = morph.pathAt(1.0).getBounds().width;
+      final double pastEnd = morph.pathAt(1.2).getBounds().width;
+      expect(pastEnd, isNot(closeTo(atEnd, 0.001)));
+
+      final double atStart = morph.pathAt(0.0).getBounds().width;
+      final double beforeStart = morph.pathAt(-0.2).getBounds().width;
+      expect(beforeStart, isNot(closeTo(atStart, 0.001)));
+    });
+
     test('repeated out-of-order pathAt/frameAt calls on the same staggered '
         'TextMorph never reuse a stale cached "settled union" from a '
         'previous call at the opposite end (regression: a settled slot at '
