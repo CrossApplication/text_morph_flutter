@@ -116,6 +116,7 @@ void main() {
     bool highContrast = false,
     TextAlign textAlign = TextAlign.center,
     TextDirection? textDirection,
+    MorphCache? cache,
   }) {
     Widget child = Morph(
       font: font_ ?? font,
@@ -134,6 +135,7 @@ void main() {
       strokePaintBuilder: strokePaintBuilder,
       announceChanges: announceChanges,
       textAlign: textAlign,
+      cache: cache,
     );
     if (textScaler != null || disableAnimations || highContrast) {
       child = MediaQuery(
@@ -348,6 +350,42 @@ void main() {
         // the curve change were dropped and the old Curves.linear silently
         // kept driving the animation instead, `t` would land at exactly 0.5.
         expect(currentFrame(tester).t, lessThan(0.4));
+      },
+    );
+
+    testWidgets(
+      'swapping the MorphCache instance alone (no other field changing) '
+      'takes effect on the next build instead of being silently ignored '
+      '(regression: didUpdateWidget\'s needsRebuild never compared '
+      'widget.cache, so a bare cache swap only took effect once some other '
+      'field change triggered the next rebuild anyway)',
+      (WidgetTester tester) async {
+        final MorphCache cacheA = MorphCache();
+        final MorphCache cacheB = MorphCache();
+        final TextSource target = TextSource(font: font, text: 'A');
+
+        await tester.pumpWidget(buildApp(target: target, cache: cacheA));
+        await tester.pump();
+        expect(
+          cacheA.size,
+          greaterThan(0),
+          reason: 'the initial build should populate cacheA',
+        );
+        expect(cacheB.size, 0);
+
+        // Same target, same everything else — only the cache instance
+        // changes.
+        await tester.pumpWidget(buildApp(target: target, cache: cacheB));
+        await tester.pump();
+
+        expect(
+          cacheB.size,
+          greaterThan(0),
+          reason:
+              'the cache swap must take effect immediately: cacheB should '
+              'get used on this rebuild, not stay untouched until some '
+              'other field change forces one',
+        );
       },
     );
 

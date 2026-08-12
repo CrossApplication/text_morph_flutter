@@ -236,6 +236,18 @@ class TextMorph {
       '`to` are TextSource — it is silently ignored whenever either side is '
       'a ShapeSource.',
     );
+    // Unlike plain `diff`, `GlyphAlignment.byIndex` isn't `alignment`'s
+    // default, so requesting it here is unambiguously an explicit choice —
+    // the same "non-default value, so it must be a real request, and a
+    // ShapeSource silently downgrades it anyway" situation `stagger` above
+    // already covers.
+    assert(
+      canAlignByGlyph || options.alignment != GlyphAlignment.byIndex,
+      'TextMorph.between: `options.alignment: GlyphAlignment.byIndex` has no '
+      'effect unless both `from` and `to` are TextSource — it is silently '
+      'downgraded to `GlyphAlignment.wholePath` whenever either side is a '
+      'ShapeSource.',
+    );
     final List<_Slot> slots =
         canAlignByGlyph && options.alignment != GlyphAlignment.wholePath
         ? _buildAlignedSlots(
@@ -623,7 +635,12 @@ class TextMorph {
         CrossFadeGlyph(
           fromPath: _positionedGlyphPath(slot.fromStaticPath!, x, scale),
           toPath: _positionedGlyphPath(slot.toStaticPath!, x, scale),
-          alpha: effectiveT,
+          // Position/scale above deliberately keep extrapolating past
+          // [0, 1] under an overshoot curve (e.g. Curves.elasticOut) — see
+          // [_Slot.windowed] — but opacity has no meaningful "beyond fully
+          // opaque/transparent" to extrapolate into, and [CrossFadeGlyph]
+          // documents alpha as staying within [0, 1]. Clamp only here.
+          alpha: effectiveT.clamp(0.0, 1.0),
         ),
       );
     }

@@ -516,6 +516,48 @@ void main() {
       },
     );
 
+    test('a non-zero contourTimingOffset still lets an overshoot animation '
+        'curve (e.g. Curves.elasticOut) keep extrapolating the group whose '
+        'window actually reaches the whole-morph edge, instead of silently '
+        'clamping it away (regression: _windowedT used to always clamp to '
+        '[0, 1] whenever contourTimingOffset != 0, even though the plain '
+        'contourTimingOffset == 0 case correctly preserves overshoot)', () {
+      final List<Contour> from = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _holeSquareContour(2, 2, 8, 8),
+      ];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _holeSquareContour(1, 1, 9, 9),
+      ];
+      // contourTimingOffset > 0 delays the hole group: its window is
+      // (0.5, 1) — reaching the whole-morph's t=1 edge — while the solid
+      // group's window (0, 0.5) closes well before it.
+      final PathMorph morph = PathMorph(
+        from: from,
+        to: to,
+        contourTimingOffset: 0.5,
+      );
+
+      // At t=1 the hole spans exactly (1, 1)-(9, 9), so this point just
+      // outside it is still solid/filled.
+      const ui.Offset probe = ui.Offset(9.3, 9.3);
+      expect(morph.pathAt(1.0).contains(probe), isTrue);
+
+      // An overshoot past t=1 (e.g. mid-bounce on Curves.elasticOut) must
+      // keep extrapolating the hole group's growth past its t=1 shape —
+      // linearly extrapolating (2,2,8,8) -> (1,1,9,9) past t=1 grows the
+      // hole enough to swallow `probe`, so it must now report unfilled.
+      expect(
+        morph.pathAt(1.2).contains(probe),
+        isFalse,
+        reason:
+            'the hole group\'s window ends exactly at the whole-morph\'s '
+            't=1 edge, so it must keep extrapolating past it instead of '
+            'pinning at the t=1 shape',
+      );
+    });
+
     test('a non-zero contourTimingOffset produces the same shape at a given t '
         'regardless of what other t values were sampled on the same '
         'PathMorph first (regression: settled contours are cached per role '
@@ -978,6 +1020,33 @@ void main() {
         ];
         final List<Contour> to = <Contour>[
           for (int i = 0; i < 1000; i++) manySidedPolygon(2500, i * 25.0, 50),
+        ];
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+        expect(
+          morph.pathAt(0.5).getBounds().isEmpty,
+          isFalse,
+          reason:
+              'a mid-flight frame should still composite to a '
+              'non-degenerate shape',
+        );
+      }, timeout: const Timeout(Duration(seconds: 15)));
+
+      test('a pool with an enormous contour count still builds in bounded '
+          'time — matched-pair count is capped independent of pool size, so '
+          'alignContourPair/_shapeDissimilarity\'s per-pair cost can\'t scale '
+          'with however many contours a caller-supplied ShapeSource has '
+          '(regression: an uncapped pool this large would pay full '
+          'alignment+dissimilarity cost per pair, tens of thousands of times '
+          'over)', () {
+        const int contourCount = 20000;
+        final List<Contour> from = <Contour>[
+          for (int i = 0; i < contourCount; i++)
+            _squareContour(i * 3.0, 0, i * 3.0 + 1, 1),
+        ];
+        final List<Contour> to = <Contour>[
+          for (int i = 0; i < contourCount; i++)
+            _squareContour(i * 3.0, 10, i * 3.0 + 1, 11),
         ];
 
         final PathMorph morph = PathMorph(from: from, to: to);

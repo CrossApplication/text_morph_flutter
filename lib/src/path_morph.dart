@@ -66,7 +66,17 @@ import 'contour_ops.dart';
 /// vertices (see there) before any of the above runs, so an
 /// externally-sourced contour with a pathological vertex count of its own
 /// degrades to a coarser approximation instead of leaving any of these
-/// per-contour costs unbounded regardless of contour *count*.
+/// per-contour costs unbounded regardless of contour *count*. Separately,
+/// every matched pair — not only under [MorphStyle.auto] — also pays
+/// [_shapeDissimilarity]'s fixed silhouette-overlap grid test; since a
+/// large pool's contour *count* isn't itself bounded by any of the above
+/// (they only cheapen how a large pool is searched/aligned, not how many
+/// pairs a search of it produces), [_maxMatchedPairsPerGroup] separately
+/// caps how many pairs within one role group actually pay
+/// [alignContourPair]'s correspondence search and [_shapeDissimilarity]'s
+/// grid test, diverting any excess into the same cheap
+/// grow/shrink-from-centroid treatment an outright count mismatch already
+/// gets.
 ///
 /// One caching path does exist, for a case [GlyphAlignment.wholePath]
 /// specifically benefits from: whenever [contourTimingOffset] is non-zero,
@@ -130,6 +140,34 @@ class PathMorph {
   /// improves on for the common case, kept here as a cheap fallback for
   /// however a pool this large arose.
   static const int _maxContoursForProximityMatch = 200;
+
+  /// Hard cap on how many contours [_matchByAreaRank] actually pairs off
+  /// within one role group, regardless of how much larger that group is.
+  ///
+  /// [_maxContoursForHoleClassification], [_maxContoursForProximityMatch],
+  /// and [_effectiveMaxVerticesPerContour] all cheapen *how* a large pool is
+  /// processed, but none of them reduce how many pairs end up matched — and
+  /// every matched pair pays [alignContourPair]'s correspondence search
+  /// *and* [_shapeDissimilarity]'s fixed [_iouGridSize]×[_iouGridSize]
+  /// silhouette-overlap grid unconditionally, not just under
+  /// [MorphStyle.auto]. A pool of, say, 200,000 contours per side — nothing
+  /// stops a caller-supplied [ShapeSource] from having that many, since its
+  /// primary constructor takes a raw `List<Contour>` with no length check
+  /// of its own — would otherwise still produce 200,000 matched pairs, each
+  /// paying that full per-pair cost. Capping the matched-pair count instead
+  /// diverts any excess into the same cheap grow/shrink-from-centroid
+  /// treatment a genuine from/to count mismatch already gets (see
+  /// [_pairGroup]'s `unmatchedFrom`/`unmatchedTo` handling), which involves
+  /// no correspondence search or dissimilarity sampling at all.
+  ///
+  /// Set well above [_maxContoursForProximityMatch] (unlike the two caps
+  /// above, this one only matters once a pool is *far* larger than typical
+  /// use — a role group anywhere near a few hundred contours, matched
+  /// one-to-one, is cheap regardless) so ordinary [GlyphAlignment.wholePath]
+  /// pools — a long string's worth of glyph contours, all matching
+  /// one-to-one — never hit it; matches [_maxVerticesPerContour]'s value for
+  /// the same "large, round, comfortably above real use" reasoning.
+  static const int _maxMatchedPairsPerGroup = _maxVerticesPerContour;
 
   /// Hard cap on vertices (equivalently, cubic segments) any single incoming
   /// contour is allowed to carry into this pipeline when the pool it's part
@@ -529,13 +567,27 @@ class PathMorph {
   }
 
   static double _windowedT(double t, _PairGroup group, double offset) {
-    if (offset == 0) return t;
     final double d = offset.clamp(-0.99, 0.99);
     final (double begin, double end) = group == _PairGroup.hole
         ? (math.max(0.0, d), 1.0 + math.min(0.0, d))
         : (math.max(0.0, -d), 1.0 + math.min(0.0, -d));
     if (end <= begin) return t < begin ? 0.0 : 1.0;
-    return ((t - begin) / (end - begin)).clamp(0.0, 1.0);
+    final double raw = (t - begin) / (end - begin);
+    // An overshoot curve (e.g. Curves.elasticOut) can drive the whole
+    // morph's `t` outside [0, 1]. Only a group whose own window actually
+    // reaches that edge of the whole-morph timeline — end == 1 for an
+    // overshoot past 1, begin == 0 for an undershoot below 0 — should keep
+    // extrapolating past its own endpoint; a group whose window already
+    // closed before that edge has genuinely settled and must still pin at
+    // 0/1, not re-open. When `offset == 0` both groups' windows are exactly
+    // [0, 1], so this reduces to always preserving overshoot, matching the
+    // pre-existing `offset == 0` behavior exactly. Mirrors
+    // `TextMorph._Slot.windowed`'s identical rule for per-glyph stagger
+    // windows — see [_cachedContourAt] for why losing this silently would
+    // be wrong.
+    if (t > 1.0 && end == 1.0) return raw;
+    if (t < 0.0 && begin == 0.0) return raw;
+    return raw.clamp(0.0, 1.0);
   }
 
   /// The contour [_contourAt] computes for [pair] at [effectiveT], cached
@@ -1038,9 +1090,15 @@ class PathMorph {
         }
       }
       if (bestI == -1 || bestJ == -1) {
-        // Every remaining candidate's cost was non-finite despite the
-        // sanitization above; fall back to the first unused indices
-        // rather than indexing with the -1 sentinel.
+        // `_sanitizedArea`/`_sanitizedOffset` (used to build `fromAreas`/
+        // `toAreas`/`fromCentroids`/`toCentroids` above) guarantee every
+        // `cost[i][j]` is finite, and `best` starts at `double.infinity`,
+        // so the inner loop above always finds at least one candidate
+        // cheaper than `best` whenever it has at least one unused `(i, j)`
+        // to consider — which, this deep into the `for (iter < k)` loop, it
+        // always does. This is therefore unreachable today; kept as a
+        // guard against indexing with the `-1` sentinel rather than
+        // trusting that invariant to hold forever.
         bestI = fromUsed.indexOf(false);
         bestJ = toUsed.indexOf(false);
       }
@@ -1062,19 +1120,22 @@ class PathMorph {
     );
   }
 
-  /// Pairs the first `min(m, n)` indices of each group index-for-index,
-  /// leaving the longer group's tail unmatched. Both groups reaching here
-  /// are already sorted by descending area (see [_sortedByArea]/
+  /// Pairs the first `min(m, n, `[_maxMatchedPairsPerGroup]`)` indices of
+  /// each group index-for-index, leaving the rest of the longer group *and*
+  /// anything past the matched-pair cap unmatched. Both groups reaching
+  /// here are already sorted by descending area (see [_sortedByArea]/
   /// [_splitByRole]), so this reproduces plain area-rank pairing — the
   /// cheap O(min(m, n)) fallback [_matchByProximity] uses above
-  /// [_maxContoursForProximityMatch].
+  /// [_maxContoursForProximityMatch] — while [_maxMatchedPairsPerGroup]
+  /// additionally bounds the expensive per-pair work every match costs
+  /// beyond it (see there), independent of how large `m`/`n` themselves are.
   static ({
     List<(int, int)> matchedIndices,
     List<int> unmatchedFrom,
     List<int> unmatchedTo,
   })
   _matchByAreaRank(int m, int n) {
-    final int k = math.min(m, n);
+    final int k = math.min(math.min(m, n), _maxMatchedPairsPerGroup);
     return (
       matchedIndices: <(int, int)>[for (int i = 0; i < k; i++) (i, i)],
       unmatchedFrom: <int>[for (int i = k; i < m; i++) i],

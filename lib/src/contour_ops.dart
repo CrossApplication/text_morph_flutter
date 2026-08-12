@@ -223,6 +223,13 @@ CubicContour subdivideToCount(CubicContour contour, int targetCount) {
 
   int remainingSplits = targetCount - segments.length;
   while (remainingSplits > 0) {
+    // Every id is pushed to `heap` exactly once (either in the initial loop
+    // above, or once each for `leftId`/`rightId` right after a split below)
+    // and only ever marked dead by the same pop that retrieves it, so this
+    // can never actually loop — kept as a guard against `alive[id]` no
+    // longer holding if that invariant is ever broken by a future change,
+    // rather than corrupting the linked list below by re-splitting an
+    // already-retired node.
     int id = heap.pop();
     while (!alive[id]) {
       id = heap.pop();

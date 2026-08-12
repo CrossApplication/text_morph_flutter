@@ -314,25 +314,35 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   double _resolvedFontSize(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(widget.fontSize);
 
+  // Shared by `_resolvedColor`/`_resolvedStrokeColor`/`_resolvedStrokeWidth`
+  // below — each is the same "swap in the high-contrast override while
+  // MediaQuery.highContrast is on and one was actually provided" shape,
+  // differing only in which pair of `Morph` fields they resolve between.
   // Read fresh rather than cached, same rationale as `_resolvedDuration`
   // below — the platform setting can flip at runtime independently of any
   // `Morph` field.
+  T _resolvedForHighContrast<T>(
+    BuildContext context,
+    T normal,
+    T? highContrast,
+  ) => MediaQuery.of(context).highContrast && highContrast != null
+      ? highContrast
+      : normal;
+
   Color _resolvedColor(BuildContext context) =>
-      MediaQuery.of(context).highContrast && widget.highContrastColor != null
-      ? widget.highContrastColor!
-      : widget.color;
+      _resolvedForHighContrast(context, widget.color, widget.highContrastColor);
 
-  Color? _resolvedStrokeColor(BuildContext context) =>
-      MediaQuery.of(context).highContrast &&
-          widget.highContrastStrokeColor != null
-      ? widget.highContrastStrokeColor
-      : widget.strokeColor;
+  Color? _resolvedStrokeColor(BuildContext context) => _resolvedForHighContrast(
+    context,
+    widget.strokeColor,
+    widget.highContrastStrokeColor,
+  );
 
-  double _resolvedStrokeWidth(BuildContext context) =>
-      MediaQuery.of(context).highContrast &&
-          widget.highContrastStrokeWidth != null
-      ? widget.highContrastStrokeWidth!
-      : widget.strokeWidth;
+  double _resolvedStrokeWidth(BuildContext context) => _resolvedForHighContrast(
+    context,
+    widget.strokeWidth,
+    widget.highContrastStrokeWidth,
+  );
 
   // See `duration`'s doc comment — `disableAnimations` is the platform-level
   // "reduce motion" setting (iOS Reduce Motion, Android Remove animations,
@@ -489,7 +499,13 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         colorChanged ||
         widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
-        widget.options != oldWidget.options;
+        widget.options != oldWidget.options ||
+        // Swapping the `MorphCache` instance itself (compared by identity —
+        // `MorphCache` has no `==` override) only takes effect once
+        // `_buildMorph` runs again with the new instance; without this, a
+        // bare cache swap with no other field changing wouldn't take effect
+        // until whatever field change triggers the next rebuild.
+        widget.cache != oldWidget.cache;
 
     if (needsRebuild) {
       _rebuildFor(
@@ -524,12 +540,17 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     required bool colorChanged,
   }) {
     // Resync unconditionally (a cheap no-op assignment when unchanged) so a
-    // `curve` change landing in the same widget update as `target`/`style`/
-    // color etc. isn't silently dropped — this method is the only rebuild
-    // path that change can arrive through, since the `else if` branch in
-    // `didUpdateWidget` that otherwise handles a curve-only change is never
-    // reached when `needsRebuild` is also true.
+    // `curve`/`duration` change landing in the same widget update as
+    // `target`/`style`/color etc. isn't silently dropped — this method is
+    // the only rebuild path that change can arrive through, since the
+    // `else if` branch in `didUpdateWidget` that otherwise handles a
+    // curve/duration-only change is never reached when `needsRebuild` is
+    // also true. `_controller.duration` is otherwise only written inside
+    // the `targetChanged || colorChanged || interrupting` check below, so a
+    // `duration` change alongside e.g. an `options`-only rebuild while at
+    // rest would otherwise not apply until whatever transition starts next.
     _curved.curve = widget.curve;
+    _controller.duration = _resolvedDuration(context);
     final bool interrupting = _controller.isAnimating;
     final MorphSource from = interrupting
         ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
@@ -581,10 +602,10 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // play — a bare option/fontSize change landing while at rest
     // (`from == to == widget.target` above) should just re-bake the
     // resting shape in place, not trigger a pointless no-op animation.
+    // `_controller.duration` is already current — set unconditionally
+    // above.
     if (targetChanged || colorChanged || interrupting) {
-      _controller
-        ..duration = _resolvedDuration(context)
-        ..forward(from: 0);
+      _controller.forward(from: 0);
     }
   }
 

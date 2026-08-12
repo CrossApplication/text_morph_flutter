@@ -30,6 +30,25 @@ class _SnapshotSource extends MorphSource {
   }) => _morph.currentGlyphsAt(_t);
 }
 
+/// A single-contour square — the exact shape doesn't matter for the tests
+/// using it, only that it's a valid [ShapeSource] input.
+Contour _squareContour() {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(0, 0),
+    LineTo(10, 0),
+    LineTo(10, 10),
+    LineTo(0, 10),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
 void main() {
   late Font font;
 
@@ -233,6 +252,36 @@ void main() {
       },
     );
 
+    test('TextMorph.between asserts when options.alignment: '
+        'GlyphAlignment.byIndex is requested but either side is a '
+        'ShapeSource, mirroring the existing stagger-misuse assertion '
+        '(regression: unlike GlyphAlignment.diff — alignment\'s default, so '
+        'indistinguishable from not having chosen it at all — byIndex is '
+        'unambiguously an explicit choice, so this misuse is detectable the '
+        'same way a non-zero stagger already is, but previously had no '
+        'assertion at all)', () {
+      final Contour square = _squareContour();
+      final ShapeSource shape = ShapeSource(<Contour>[square]);
+      final TextSource text = TextSource(font: font, text: 'A');
+
+      expect(
+        () => TextMorph.between(
+          from: text,
+          to: shape,
+          fontSize: _fontSize,
+          options: const MorphOptions(alignment: GlyphAlignment.byIndex),
+        ),
+        throwsA(isA<AssertionError>()),
+      );
+
+      // The default alignment (`diff`) must not trip the same assertion —
+      // it's indistinguishable from simply not requesting byIndex.
+      expect(
+        () => TextMorph.between(from: text, to: shape, fontSize: _fontSize),
+        returnsNormally,
+      );
+    });
+
     test('MorphStyle.auto cross-fades a structurally dissimilar glyph pair '
         "but shape-morphs a similar one ('i'->'a' vs 'H'->'E')", () {
       final TextMorph morph = TextMorph(
@@ -299,6 +348,31 @@ void main() {
 
       expect(frame.crossFades.length, 2);
       expect(frame.shapePath.getBounds().isEmpty, isTrue);
+    });
+
+    test('CrossFadeGlyph.alpha stays within [0, 1] even at a t outside that '
+        'range (from an overshoot animation curve like Curves.elasticOut), '
+        'unlike position/scale which deliberately keep extrapolating '
+        '(regression: frameAt used to pass the same unclamped, '
+        'possibly-overshooting effective t straight through as alpha, '
+        "violating CrossFadeGlyph's own [0, 1] contract)", () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'HI',
+        to: 'HE',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+      );
+
+      for (final double t in <double>[-0.2, 0.0, 0.5, 1.0, 1.2]) {
+        for (final CrossFadeGlyph glyph in morph.frameAt(t).crossFades) {
+          expect(
+            glyph.alpha,
+            inInclusiveRange(0.0, 1.0),
+            reason: 'alpha at t=$t must stay within [0, 1]',
+          );
+        }
+      }
     });
 
     test('lengthMismatchFallback forces the whole morph to cross-fade once '
