@@ -291,8 +291,9 @@ shape morphing).
   | Glyphs per side, `GlyphAlignment.diff` | 400 | Skips the O(n·m) edit-distance alignment and pairs by index (`byIndex`) instead. |
   | Contours per pool, hole classification | 300 | Skips the O(n²) nesting test; every contour in the pool is treated as solid. |
   | Contours per role group, proximity match | 200 | Skips the O(m·n) cost-matrix search and pairs purely by area rank instead. |
-  | Vertices per contour | 2000 | Decimates the contour to a lower-fidelity, straight-segment version with the same winding. |
+  | Vertices per contour | 2000, shrinking (to a floor of 8) as contour count on either side rises past 200 | Decimates the contour to a lower-fidelity, straight-segment version with the same winding. Scaling the per-contour cap down keeps *total* alignment cost (pool size × cap²) bounded even for a pool with many high-vertex contours, which the count-based ceilings above don't limit on their own. |
   | Sampled vertices per sub-path, `ShapeSource.fromPath` | 2000 | Widens the effective sample spacing past what was requested, instead of letting vertex count grow further. |
+  | Sub-paths sampled, `ShapeSource.fromPath` | 500 | Drops remaining sub-paths instead of letting total sampled vertices grow without limit. |
 
 See `CHANGELOG.md` for the full history of features and fixes.
 

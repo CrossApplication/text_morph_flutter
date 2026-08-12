@@ -110,10 +110,12 @@ void main() {
 
       // t=0: both contours present at full size.
       expect(morph.pathAt(0).getBounds(), const ui.Rect.fromLTRB(0, 0, 24, 24));
-      // t=1: the leftover contour has collapsed to its centroid (22, 22),
-      // so it no longer contributes area — only a single point beyond the
-      // surviving square's bounds.
-      expect(morph.pathAt(1).getBounds(), const ui.Rect.fromLTRB(0, 0, 22, 22));
+      // t=1: the leftover contour has collapsed to its centroid (22, 22) —
+      // a zero-area point with no visual contribution, and (regression:
+      // this used to still widen getBounds() to include that point when
+      // the pool had no holes) excluded from bounds entirely rather than
+      // stretching them out to it.
+      expect(morph.pathAt(1).getBounds(), const ui.Rect.fromLTRB(0, 0, 10, 10));
     });
 
     test(
@@ -126,9 +128,14 @@ void main() {
         ];
         final PathMorph morph = PathMorph(from: from, to: to);
 
+        // t=0: the not-yet-grown contour is a zero-area point at its own
+        // centroid (22, 22) — excluded from bounds entirely (regression:
+        // this used to still widen getBounds() to include that point when
+        // the pool had no holes), same as the mirror-image shrinking case
+        // above.
         expect(
           morph.pathAt(0).getBounds(),
-          const ui.Rect.fromLTRB(0, 0, 22, 22),
+          const ui.Rect.fromLTRB(0, 0, 10, 10),
         );
         expect(
           morph.pathAt(1).getBounds(),
@@ -137,14 +144,51 @@ void main() {
       },
     );
 
+    test('a fully collapsed unmatched contour never widens getBounds(), '
+        'whether or not the pool has any holes at all (regression: '
+        '_solidsMinusHoles had two separate compositing paths — one used '
+        'whenever the pool has at least one hole, one used when it has '
+        'none — and the zero-area skip was only ever applied on the '
+        'with-holes path)', () {
+      final List<Contour> fromNoHoles = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _squareContour(20, 20, 24, 24),
+      ];
+      final List<Contour> toNoHoles = <Contour>[_squareContour(0, 0, 10, 10)];
+      expect(
+        PathMorph(from: fromNoHoles, to: toNoHoles).pathAt(1).getBounds(),
+        const ui.Rect.fromLTRB(0, 0, 10, 10),
+        reason: 'no-hole pool: the collapsed point must not widen bounds',
+      );
+
+      final List<Contour> fromWithHole = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _holeSquareContour(2, 2, 8, 8), // a hole, so both paths coexist here.
+        _squareContour(20, 20, 24, 24),
+      ];
+      final List<Contour> toWithHole = <Contour>[
+        _squareContour(0, 0, 10, 10),
+        _holeSquareContour(2, 2, 8, 8),
+      ];
+      expect(
+        PathMorph(from: fromWithHole, to: toWithHole).pathAt(1).getBounds(),
+        const ui.Rect.fromLTRB(0, 0, 10, 10),
+        reason:
+            'with-hole pool: the collapsed point must not widen bounds '
+            'either',
+      );
+    });
+
     test('an empty set of contours on either side does not throw', () {
-      // Centroid of the (0, 0)-(10, 10) square, i.e. where it collapses to.
-      const ui.Rect centroidPoint = ui.Rect.fromLTRB(5, 5, 5, 5);
+      // A zero-area point (the (0, 0)-(10, 10) square's collapse target)
+      // has no visual contribution and is excluded from bounds entirely —
+      // see the fully-collapsed-contour test above.
+      const ui.Rect noBounds = ui.Rect.fromLTRB(0, 0, 0, 0);
       const List<Contour> empty = <Contour>[];
       final List<Contour> filled = <Contour>[_squareContour(0, 0, 10, 10)];
 
       final PathMorph growing = PathMorph(from: empty, to: filled);
-      expect(growing.pathAt(0).getBounds(), centroidPoint);
+      expect(growing.pathAt(0).getBounds(), noBounds);
       expect(
         growing.pathAt(1).getBounds(),
         const ui.Rect.fromLTRB(0, 0, 10, 10),
@@ -155,7 +199,7 @@ void main() {
         shrinking.pathAt(0).getBounds(),
         const ui.Rect.fromLTRB(0, 0, 10, 10),
       );
-      expect(shrinking.pathAt(1).getBounds(), centroidPoint);
+      expect(shrinking.pathAt(1).getBounds(), noBounds);
     });
 
     test('never pairs a solid contour against a hole, so a hole in "to" '
@@ -836,6 +880,35 @@ void main() {
       expect(() => PathMorph(from: from, to: to).pathAt(0.5), returnsNormally);
     });
 
+    test('a contour with non-finite (NaN/Infinity) coordinates is sanitized '
+        'before it ever reaches interpolation/compositing, instead of just '
+        'not crashing while still carrying NaN through into the composited '
+        'output (regression: NaN sanitization used to be applied only to '
+        "_matchByProximity's cost matrix, not the actual paired geometry)", () {
+      final List<PathCommand> nanCommands = <PathCommand>[
+        MoveTo(double.nan, double.nan),
+        LineTo(double.infinity, 5),
+        LineTo(5, double.nan),
+        ClosePath(),
+      ];
+      final Contour nanContour = Contour(
+        commands: nanCommands,
+        winding: WindingDirection.clockwise,
+        signedArea: double.nan,
+      );
+      final List<Contour> from = <Contour>[nanContour];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 10)];
+
+      final PathMorph morph = PathMorph(from: from, to: to);
+      for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+        final ui.Rect bounds = morph.pathAt(t).getBounds();
+        expect(bounds.left.isFinite, isTrue, reason: 't=$t left');
+        expect(bounds.top.isFinite, isTrue, reason: 't=$t top');
+        expect(bounds.right.isFinite, isTrue, reason: 't=$t right');
+        expect(bounds.bottom.isFinite, isTrue, reason: 't=$t bottom');
+      }
+    });
+
     group('large contour counts', () {
       test('a pool larger than the hole-classification/proximity-match caps '
           'still builds a valid PathMorph — pairing degrades to area rank '
@@ -871,6 +944,51 @@ void main() {
               'non-degenerate shape',
         );
       });
+
+      test('many high-vertex-count contours on both sides still build in '
+          'bounded time — the per-contour vertex cap tightens as pool size '
+          'grows, instead of every pair paying full-cap alignment cost '
+          '(regression: a pool this large at the flat per-contour cap '
+          'would need tens of billions of operations)', () {
+        Contour manySidedPolygon(int sides, double cx, double cy) {
+          final List<PathCommand> commands = <PathCommand>[
+            MoveTo(cx + 10, cy),
+            for (int i = 1; i < sides; i++)
+              LineTo(
+                cx + 10 * math.cos(2 * math.pi * i / sides),
+                cy + 10 * math.sin(2 * math.pi * i / sides),
+              ),
+            ClosePath(),
+          ];
+          final ({WindingDirection winding, double signedArea}) w =
+              computeWindingResult(commands);
+          return Contour(
+            commands: commands,
+            winding: w.winding,
+            signedArea: w.signedArea,
+          );
+        }
+
+        // 1000 contours per side, each already above the flat 2000-vertex
+        // per-contour cap — well above `_maxContoursForProximityMatch`
+        // (200), so the effective per-contour cap should shrink well
+        // below 2000 for this pool instead of staying there.
+        final List<Contour> from = <Contour>[
+          for (int i = 0; i < 1000; i++) manySidedPolygon(2500, i * 25.0, 0),
+        ];
+        final List<Contour> to = <Contour>[
+          for (int i = 0; i < 1000; i++) manySidedPolygon(2500, i * 25.0, 50),
+        ];
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+        expect(
+          morph.pathAt(0.5).getBounds().isEmpty,
+          isFalse,
+          reason:
+              'a mid-flight frame should still composite to a '
+              'non-degenerate shape',
+        );
+      }, timeout: const Timeout(Duration(seconds: 15)));
     });
 
     group('oversized single contour', () {

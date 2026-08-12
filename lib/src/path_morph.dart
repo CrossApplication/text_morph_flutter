@@ -132,9 +132,11 @@ class PathMorph {
   static const int _maxContoursForProximityMatch = 200;
 
   /// Hard cap on vertices (equivalently, cubic segments) any single incoming
-  /// contour is allowed to carry into this pipeline — enforced once, up
-  /// front, in [_buildPairs] via [_boundedContour], before [_classifyHoles],
-  /// [_matchByProximity], or [alignContourPair] ever see it.
+  /// contour is allowed to carry into this pipeline when the pool it's part
+  /// of is small — enforced once, up front, in [_buildPairs] via
+  /// [_boundedContour], before [_classifyHoles], [_matchByProximity], or
+  /// [alignContourPair] ever see it. See [_effectiveMaxVerticesPerContour]
+  /// for how this tightens further when the pool is large.
   ///
   /// The two caps above bound cost that scales with contour *count*; neither
   /// helps if the pool stays small but one contour is itself enormous — every
@@ -148,20 +150,83 @@ class PathMorph {
   /// path data parser the caller wrote — with no such limit of its own, and
   /// nothing stops a future [MorphSource] from doing the same. Matches
   /// [contoursFromPath]'s cap value for consistency: a contour built either
-  /// way ends up bounded the same amount.
+  /// way ends up bounded the same amount, in the common case of a small pool.
   static const int _maxVerticesPerContour = 2000;
 
-  /// Returns [contour] unchanged if it's already at or under
-  /// [_maxVerticesPerContour] vertices; otherwise returns a decimated
-  /// replacement — same winding, reduced fidelity — via
-  /// [decimateToMaxSegments]. See [_maxVerticesPerContour] for why every
-  /// contour is passed through this before anything else touches it.
-  static Contour _boundedContour(Contour contour) {
-    final CubicContour cubic = cubicContourFromContour(contour);
-    if (cubic.segments.length <= _maxVerticesPerContour) return contour;
-    final List<PathCommand> commands = cubicContourToCommands(
-      decimateToMaxSegments(cubic, _maxVerticesPerContour),
+  /// Floor [_effectiveMaxVerticesPerContour] never scales below, regardless
+  /// of pool size — a contour decimated past this stops resembling the
+  /// original silhouette meaningfully, so this trades further cost reduction
+  /// for keeping *some* shape fidelity once a pool is extremely large.
+  static const int _minVerticesPerContour = 8;
+
+  /// Total per-contour-vertex-cap "budget" spent across every contour on one
+  /// side (`from` or `to`) — see [_effectiveMaxVerticesPerContour].
+  /// Sized so a pool at exactly [_maxContoursForProximityMatch] contours
+  /// still gets the full [_maxVerticesPerContour] each, matching today's
+  /// behavior at and below that size exactly.
+  static const int _totalAlignmentVertexBudget =
+      _maxContoursForProximityMatch * _maxVerticesPerContour;
+
+  /// The per-contour vertex cap actually used by [_boundedContour], given
+  /// [totalContours] contours on the larger of `from`/`to`.
+  ///
+  /// [_maxContoursForHoleClassification] and [_maxContoursForProximityMatch]
+  /// only cheapen the O(n²)/O(n³) *pairing* search itself once a pool
+  /// exceeds them — they don't reduce how many contours end up paired, and
+  /// every one of those pairs still pays [alignContourPair]'s full
+  /// [matchSegmentCount] (up to O(V²) in the per-contour vertex cap V) and
+  /// [findBestRotation] (also O(V²)) regardless. A pool of, say, 5000
+  /// contours per side at the flat [_maxVerticesPerContour] cap would still
+  /// pay up to 5000 × O(2000²) — tens of billions of operations — entirely
+  /// on the UI thread at construction time, even with both fallbacks above
+  /// engaged. Scaling the per-contour cap down as the pool grows keeps the
+  /// *total* alignment cost (pool size × cap²) bounded instead: at or below
+  /// [_maxContoursForProximityMatch] contours this returns
+  /// [_maxVerticesPerContour] unchanged (today's exact behavior); beyond it,
+  /// the cap shrinks roughly as `budget / totalContours`, never below
+  /// [_minVerticesPerContour].
+  static int _effectiveMaxVerticesPerContour(int totalContours) {
+    if (totalContours <= _maxContoursForProximityMatch) {
+      return _maxVerticesPerContour;
+    }
+    final int scaled = _totalAlignmentVertexBudget ~/ totalContours;
+    return scaled.clamp(_minVerticesPerContour, _maxVerticesPerContour);
+  }
+
+  /// Returns [contour] unchanged if it's already at or under [maxVertices]
+  /// vertices and carries no non-finite (`NaN`/`Infinity`) coordinate;
+  /// otherwise returns a replacement built from a decimated (if oversized)
+  /// and/or sanitized (if not all-finite) copy. See
+  /// [_effectiveMaxVerticesPerContour] for how [maxVertices] is chosen, and
+  /// [_maxVerticesPerContour] for why every contour is passed through this
+  /// before anything else touches it.
+  ///
+  /// Sanitizing here — not only in [_matchByProximity]'s cost matrix (see
+  /// [_sanitizedArea]/[_sanitizedOffset]) — matters because a caller- or
+  /// externally-sourced (e.g. a hand-authored [ShapeSource], or an SVG path
+  /// data parser the caller wrote) contour with a non-finite coordinate
+  /// would otherwise carry that `NaN`/`Infinity` straight through
+  /// [alignContourPair], [lerpCubicContour], and into the composited output
+  /// [ui.Path] — corrupting `getBounds()`/rendering for the whole morph, not
+  /// just the one malformed contour.
+  static Contour _boundedContour(Contour contour, int maxVertices) {
+    final bool needsSanitizing = _hasNonFiniteCoordinate(contour.commands);
+    if (!needsSanitizing) {
+      final CubicContour cubic = cubicContourFromContour(contour);
+      if (cubic.segments.length <= maxVertices) return contour;
+      return _contourFromCubic(decimateToMaxSegments(cubic, maxVertices));
+    }
+    final CubicContour sanitized = _sanitizedCubicContour(
+      cubicContourFromContour(contour),
     );
+    final CubicContour bounded = sanitized.segments.length <= maxVertices
+        ? sanitized
+        : decimateToMaxSegments(sanitized, maxVertices);
+    return _contourFromCubic(bounded);
+  }
+
+  static Contour _contourFromCubic(CubicContour cubic) {
+    final List<PathCommand> commands = cubicContourToCommands(cubic);
     final ({WindingDirection winding, double signedArea}) w =
         computeWindingResult(commands);
     return Contour(
@@ -169,6 +234,61 @@ class PathMorph {
       winding: w.winding,
       signedArea: w.signedArea,
     );
+  }
+
+  static bool _hasNonFiniteCoordinate(List<PathCommand> commands) {
+    for (final PathCommand cmd in commands) {
+      switch (cmd) {
+        case MoveTo(:final double x, :final double y):
+          if (!x.isFinite || !y.isFinite) return true;
+        case LineTo(:final double x, :final double y):
+          if (!x.isFinite || !y.isFinite) return true;
+        case QuadTo(
+          :final double controlX,
+          :final double controlY,
+          :final double x,
+          :final double y,
+        ):
+          if (!controlX.isFinite ||
+              !controlY.isFinite ||
+              !x.isFinite ||
+              !y.isFinite) {
+            return true;
+          }
+        case CubicTo(
+          :final double control1X,
+          :final double control1Y,
+          :final double control2X,
+          :final double control2Y,
+          :final double x,
+          :final double y,
+        ):
+          if (!control1X.isFinite ||
+              !control1Y.isFinite ||
+              !control2X.isFinite ||
+              !control2Y.isFinite ||
+              !x.isFinite ||
+              !y.isFinite) {
+            return true;
+          }
+        case ClosePath():
+          break;
+      }
+    }
+    return false;
+  }
+
+  static CubicContour _sanitizedCubicContour(CubicContour contour) {
+    ui.Offset finiteOffset(ui.Offset o) =>
+        ui.Offset(o.dx.isFinite ? o.dx : 0, o.dy.isFinite ? o.dy : 0);
+    return CubicContour(finiteOffset(contour.start), <CubicSegment>[
+      for (final CubicSegment s in contour.segments)
+        CubicSegment(
+          finiteOffset(s.c1),
+          finiteOffset(s.c2),
+          finiteOffset(s.end),
+        ),
+    ]);
   }
 
   /// The fraction of this path's contour pairs that have no counterpart on
@@ -320,8 +440,15 @@ class PathMorph {
     List<_ContourGeometry> holeGeometry,
   ) {
     if (holeGeometry.isEmpty) {
+      // Same zero-area skip as the loop below (see its own comment) — a
+      // fully collapsed `growing`/`shrinking` pair's point-endpoint has no
+      // visual contribution, but this fast path builds one `Path` via
+      // `addPath`-equivalent commands the same way that loop's `addPath`
+      // call does, so it needs the same skip to avoid silently widening
+      // `getBounds()` to include a point nothing is actually drawn at.
       return pathForContours(<Contour>[
-        for (final _ContourGeometry solid in solidGeometry) solid.contour,
+        for (final _ContourGeometry solid in solidGeometry)
+          if (!solid.bounds.isEmpty) solid.contour,
       ]);
     }
     final List<ui.Rect> holeBounds = <ui.Rect>[
@@ -342,6 +469,13 @@ class PathMorph {
       // widening `getBounds()` to include a point nothing is actually
       // drawn at.
       if (solidBounds.isEmpty) continue;
+      // A collapsed *hole* needs no equivalent skip: its zero-area bounds
+      // never overlap a real solid's (`Rect.overlaps` is strict, so a
+      // single-point rect matches nothing), so it's already excluded from
+      // `relevantHoles` below — and unlike a solid, a hole is never
+      // `addPath`-ed raw; it only ever reaches the output through
+      // `Path.combine(difference, ...)`, which doesn't leak a stray
+      // coordinate into `getBounds()` the way `addPath` does.
       final List<_ContourGeometry> relevantHoles = <_ContourGeometry>[
         for (int i = 0; i < holeGeometry.length; i++)
           if (holeBounds[i].overlaps(solidBounds)) holeGeometry[i],
@@ -534,12 +668,17 @@ class PathMorph {
     // see [_maxVerticesPerContour] for why this can't wait until
     // [alignContourPair] (`_classifyHoles`'s ray-cast and
     // `_matchByProximity`'s centroid/cost-matrix work both touch raw
-    // per-contour vertex data too).
+    // per-contour vertex data too). The cap itself scales down when either
+    // side has a very large number of contours — see
+    // [_effectiveMaxVerticesPerContour].
+    final int maxVertices = _effectiveMaxVerticesPerContour(
+      math.max(from.length, to.length),
+    );
     final List<Contour> boundedFrom = <Contour>[
-      for (final Contour c in from) _boundedContour(c),
+      for (final Contour c in from) _boundedContour(c, maxVertices),
     ];
     final List<Contour> boundedTo = <Contour>[
-      for (final Contour c in to) _boundedContour(c),
+      for (final Contour c in to) _boundedContour(c, maxVertices),
     ];
 
     // Contours are matched separately within their own "role" group — solid

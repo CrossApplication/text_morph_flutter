@@ -62,6 +62,44 @@ void main() {
       expect(same.vertices, square.vertices);
     });
 
+    test('always splits the longest remaining segment first, not merely a '
+        'segment picked by list position (regression check for the heap-'
+        'based rewrite)', () {
+      // One long edge (0,0)-(100,0) among several short ones; its midpoint
+      // should appear after a single subdivision.
+      final Contour lopsided = _contourFromCommands(<PathCommand>[
+        MoveTo(0, 0),
+        LineTo(100, 0),
+        LineTo(100, 1),
+        LineTo(99, 1),
+        LineTo(99, 0),
+        ClosePath(),
+      ]);
+      final CubicContour subdivided = subdivideToCount(
+        cubicContourFromContour(lopsided),
+        6,
+      );
+      expect(subdivided.segments.length, 6);
+      expect(subdivided.vertices, contains(const Offset(50, 0)));
+    });
+
+    test('reaches a large target count with the correct vertex count and '
+        'shape preserved (regression check for the heap-based rewrite '
+        'at scale)', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour subdivided = subdivideToCount(square, 3000);
+      expect(subdivided.segments.length, 3000);
+      for (final Offset v in subdivided.vertices) {
+        final bool onBoundary =
+            v.dx == 0 || v.dx == 10 || v.dy == 0 || v.dy == 10;
+        expect(
+          onBoundary,
+          isTrue,
+          reason: '$v should lie on the square boundary',
+        );
+      }
+    });
+
     test('a 0-segment ("point") contour subdivides without throwing, '
         'staying collapsed to its own start point (regression: used to '
         'throw RangeError indexing an empty segment list)', () {
@@ -101,6 +139,14 @@ void main() {
       expect(decimated.segments.length, lessThanOrEqualTo(200));
       // Still a closed loop with distinct vertices, not a degenerate point.
       expect(decimated.vertices.toSet().length, greaterThan(1));
+    });
+
+    test('a contour just one vertex over the cap keeps nearly all of them, '
+        'instead of a fixed integer stride nearly halving the count '
+        '(regression: ceil(2001/2000)=2 used to keep only ~1001 vertices)', () {
+      final CubicContour polygon = manySidedPolygon(2001);
+      final CubicContour decimated = decimateToMaxSegments(polygon, 2000);
+      expect(decimated.segments.length, 2000);
     });
 
     test('keeps a deep notch that falls strictly inside one decimation '
@@ -220,6 +266,30 @@ void main() {
             (alignedA.vertices[i] - alignedB.vertices[i]).distanceSquared;
       }
       expect(totalDistanceSquared, closeTo(0, 1e-9));
+    });
+  });
+
+  group('wobbledContourAround', () {
+    test('a non-finite amplitude leaves the contour unchanged instead of '
+        'warping every point to a non-finite position (regression: '
+        "MorphOptions.selfWobbleDetour's own range check is assert-only, so "
+        'a NaN/Infinity value can reach here in a release build)', () {
+      final CubicContour square = cubicContourFromContour(_square());
+      final CubicContour warped = wobbledContourAround(
+        square,
+        const Offset(5, 5),
+        double.nan,
+        3,
+      );
+      expect(warped.vertices, square.vertices);
+
+      final CubicContour warpedByInfinity = wobbledContourAround(
+        square,
+        const Offset(5, 5),
+        double.infinity,
+        3,
+      );
+      expect(warpedByInfinity.vertices, square.vertices);
     });
   });
 

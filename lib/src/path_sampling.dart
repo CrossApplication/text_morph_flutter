@@ -12,6 +12,14 @@ import 'package:glyph_path/glyph_path.dart';
 /// or the sub-path's length — see [contoursFromPath].
 const int _maxStepsPerSubPath = 2000;
 
+/// Hard cap on the number of sub-paths sampled into [Contour]s, regardless
+/// of how many [ui.PathMetric]s [path] reports. Bounds total sampling and
+/// downstream `PathMorph` pairing cost for a [path] built from an unbounded
+/// number of disjoint sub-paths (e.g. many small `addOval` calls) — without
+/// this, [_maxStepsPerSubPath] alone still permits unbounded total vertices.
+/// Sub-paths beyond the cap are dropped rather than sampled.
+const int _maxContoursFromPath = 500;
+
 /// Samples [path] into polyline-approximated [Contour]s, one per sub-path
 /// reported by [ui.Path.computeMetrics] — the entry point for morphing an
 /// arbitrary [ui.Path] (e.g. one sampled from an icon, drawn by hand, or
@@ -38,13 +46,28 @@ const int _maxStepsPerSubPath = 2000;
 /// sub-path) is skipped.
 ///
 /// Regardless of [sampleSpacing], no sub-path contributes more than
-/// [_maxStepsPerSubPath] vertices — see there.
+/// [_maxStepsPerSubPath] vertices, and no more than [_maxContoursFromPath]
+/// sub-paths are sampled — see there.
+///
+/// Throws [ArgumentError] if [sampleSpacing] isn't a positive, finite
+/// number.
 List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
-  assert(sampleSpacing > 0, 'sampleSpacing must be positive');
+  if (!sampleSpacing.isFinite || sampleSpacing <= 0) {
+    throw ArgumentError.value(
+      sampleSpacing,
+      'sampleSpacing',
+      'must be a positive, finite number',
+    );
+  }
   final List<Contour> contours = <Contour>[];
   for (final ui.PathMetric metric in path.computeMetrics()) {
+    if (contours.length >= _maxContoursFromPath) break;
     final double length = metric.length;
-    if (length <= 0) continue;
+    // `isFinite` also rejects NaN, which a plain `length <= 0` check would
+    // let through (`NaN <= 0` is false) straight into `(length /
+    // sampleSpacing).ceil()` below — `Infinity`/`NaN` don't support `.ceil()`
+    // and would throw.
+    if (!length.isFinite || length <= 0) continue;
 
     // Capped regardless of how small `sampleSpacing` is (or how long this
     // sub-path is) so a very long or convoluted sub-path sampled from

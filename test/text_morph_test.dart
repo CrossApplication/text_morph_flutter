@@ -514,6 +514,23 @@ void main() {
       expect(pulsingMid.height, greaterThan(stillMid.height));
     });
 
+    test('a non-finite idlePulseAmount degrades to no pulse instead of '
+        'scaling glyphs to a non-finite position (regression: idlePulseAmount '
+        "has no assert-based range check of its own, unlike MorphOptions' "
+        'other numeric fields)', () {
+      final TextMorph pulsing = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(idlePulseAmount: double.nan),
+      );
+
+      final ui.Rect bounds = pulsing.pathAt(0.5).getBounds();
+      expect(bounds.width.isFinite, isTrue);
+      expect(bounds.height.isFinite, isTrue);
+    });
+
     test('GlyphAlignment.wholePath reproduces the exact from/to extents at '
         't=0 and t=1, same as per-glyph alignment', () {
       final TextMorph wholePath = TextMorph(

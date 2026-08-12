@@ -68,6 +68,54 @@ void main() {
       );
       expect(totalVertices, lessThan(5000));
     });
+
+    test('a path with an unbounded number of disjoint sub-paths stays capped '
+        'at a bounded contour count instead of growing without limit', () {
+      final ui.Path path = ui.Path();
+      for (int i = 0; i < 600; i++) {
+        path.addRect(ui.Rect.fromLTWH(i * 20.0, 0, 10, 10));
+      }
+
+      expect(contoursFromPath(path, sampleSpacing: 1), hasLength(500));
+    });
+
+    test('rejects a non-positive sampleSpacing', () {
+      final ui.Path path = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(0, 0, 10, 10));
+
+      expect(
+        () => contoursFromPath(path, sampleSpacing: 0),
+        throwsArgumentError,
+      );
+      expect(
+        () => contoursFromPath(path, sampleSpacing: -1),
+        throwsArgumentError,
+      );
+    });
+
+    test('rejects a non-finite sampleSpacing', () {
+      final ui.Path path = ui.Path()
+        ..addRect(const ui.Rect.fromLTRB(0, 0, 10, 10));
+
+      expect(
+        () => contoursFromPath(path, sampleSpacing: double.nan),
+        throwsArgumentError,
+      );
+      expect(
+        () => contoursFromPath(path, sampleSpacing: double.infinity),
+        throwsArgumentError,
+      );
+    });
+
+    test('a sub-path with non-finite metric length is skipped instead of '
+        'crashing', () {
+      final ui.Path path = ui.Path()
+        ..moveTo(0, 0)
+        ..lineTo(double.nan, double.nan)
+        ..addRect(const ui.Rect.fromLTRB(20, 20, 30, 30));
+
+      expect(() => contoursFromPath(path, sampleSpacing: 1), returnsNormally);
+    });
   });
 }
 

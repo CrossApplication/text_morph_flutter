@@ -680,9 +680,11 @@ class TextMorph {
   }
 
   double _pulseScale(double t) {
-    return _idlePulseAmount == 0.0
-        ? 1.0
-        : 1.0 + _idlePulseAmount * math.sin(math.pi * t);
+    // `idlePulseAmount` has no assert-based range check of its own (unlike
+    // `MorphOptions`' other numeric fields), so a non-finite value reaching
+    // here would otherwise scale every glyph point to a non-finite position.
+    if (_idlePulseAmount == 0.0 || !_idlePulseAmount.isFinite) return 1.0;
+    return 1.0 + _idlePulseAmount * math.sin(math.pi * t);
   }
 
   // Positions a glyph outline at [x] (its horizontal offset within the

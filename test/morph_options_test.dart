@@ -42,4 +42,23 @@ void main() {
       );
     });
   });
+
+  group('exported enum growth', () {
+    test('MorphStyle/GlyphAlignment gain a new value only as a deliberate, '
+        'discussed breaking (major-version) change — see their doc comments '
+        'in morph_options.dart. A failure here is a tripwire, not a bug: '
+        'update the expected count only alongside that discussion, never as '
+        'a routine fix', () {
+      expect(
+        MorphStyle.values.length,
+        3,
+        reason: 'MorphStyle gained/lost a value',
+      );
+      expect(
+        GlyphAlignment.values.length,
+        3,
+        reason: 'GlyphAlignment gained/lost a value',
+      );
+    });
+  });
 }

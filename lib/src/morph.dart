@@ -861,7 +861,9 @@ class _MorphPainter extends CustomPainter {
       oldDelegate.toStrokeWidth != toStrokeWidth ||
       oldDelegate.paintBuilder != paintBuilder ||
       oldDelegate.strokePaintBuilder != strokePaintBuilder ||
-      oldDelegate.alignFraction != alignFraction;
+      oldDelegate.alignFraction != alignFraction ||
+      oldDelegate.ascender != ascender ||
+      oldDelegate.descender != descender;
 }
 
 /// A [MorphSource] wrapping a [TextMorph]'s exact current shape at [_t] —

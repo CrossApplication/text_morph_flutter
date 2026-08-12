@@ -164,6 +164,14 @@ List<PathCommand> cubicContourToCommands(CubicContour contour) {
 /// repeatedly subdividing the longest remaining segment (by chord length).
 /// Subdivision never changes the traced shape. Returns [contour] unchanged
 /// if it already has at least [targetCount] segments.
+///
+/// Picks each split via a max-heap keyed on chord length, and applies it to
+/// a doubly-linked-list view of the segments, rather than the O(current
+/// length) linear rescan + O(current length) list-splice a naive loop would
+/// do on every split — the difference between O(targetCount log
+/// targetCount) and O(targetCount²) total, which matters once
+/// [targetCount] reaches the low thousands (e.g. a contour pair both near
+/// `PathMorph`'s per-contour vertex cap).
 CubicContour subdivideToCount(CubicContour contour, int targetCount) {
   List<CubicSegment> segments = List<CubicSegment>.of(contour.segments);
   // A 0-segment ("point") contour has nothing to split — seed one degenerate
@@ -174,37 +182,138 @@ CubicContour subdivideToCount(CubicContour contour, int targetCount) {
       CubicSegment(contour.start, contour.start, contour.start),
     ];
   }
-
-  while (segments.length < targetCount) {
-    int splitIndex = 0;
-    double maxLengthSquared = -1;
-    Offset previousPoint = contour.start;
-    for (int i = 0; i < segments.length; i++) {
-      final double lengthSquared =
-          (segments[i].end - previousPoint).distanceSquared;
-      if (lengthSquared > maxLengthSquared) {
-        maxLengthSquared = lengthSquared;
-        splitIndex = i;
-      }
-      previousPoint = segments[i].end;
-    }
-
-    final Offset segStart = splitIndex == 0
-        ? contour.start
-        : segments[splitIndex - 1].end;
-    final (CubicSegment left, CubicSegment right) = _splitCubic(
-      segStart,
-      segments[splitIndex],
-    );
-    segments = <CubicSegment>[
-      ...segments.sublist(0, splitIndex),
-      left,
-      right,
-      ...segments.sublist(splitIndex + 1),
-    ];
+  if (segments.length >= targetCount) {
+    return CubicContour(contour.start, segments);
   }
 
-  return CubicContour(contour.start, segments);
+  // Parallel arrays indexed by node id, forming a doubly-linked list over
+  // the (ever-growing) set of segments; `-1` is the "no neighbor" sentinel.
+  // Splitting a node retires it (`alive[id] = false`) and appends its two
+  // replacements rather than shifting any other node's id.
+  final List<Offset> starts = <Offset>[];
+  final List<CubicSegment> segs = <CubicSegment>[];
+  final List<int> prevOf = <int>[];
+  final List<int> nextOf = <int>[];
+  final List<bool> alive = <bool>[];
+  final _MaxHeap heap = _MaxHeap();
+
+  double lengthSquaredOf(int id) => (segs[id].end - starts[id]).distanceSquared;
+
+  int append(Offset start, CubicSegment segment) {
+    final int id = segs.length;
+    starts.add(start);
+    segs.add(segment);
+    prevOf.add(-1);
+    nextOf.add(-1);
+    alive.add(true);
+    return id;
+  }
+
+  Offset previousPoint = contour.start;
+  for (final CubicSegment s in segments) {
+    final int id = append(previousPoint, s);
+    if (id > 0) {
+      prevOf[id] = id - 1;
+      nextOf[id - 1] = id;
+    }
+    heap.push(lengthSquaredOf(id), id);
+    previousPoint = s.end;
+  }
+  int head = 0;
+
+  int remainingSplits = targetCount - segments.length;
+  while (remainingSplits > 0) {
+    int id = heap.pop();
+    while (!alive[id]) {
+      id = heap.pop();
+    }
+    alive[id] = false;
+
+    final (CubicSegment left, CubicSegment right) = _splitCubic(
+      starts[id],
+      segs[id],
+    );
+    final int leftId = append(starts[id], left);
+    final int rightId = append(left.end, right);
+
+    final int p = prevOf[id];
+    final int n = nextOf[id];
+    prevOf[leftId] = p;
+    nextOf[leftId] = rightId;
+    prevOf[rightId] = leftId;
+    nextOf[rightId] = n;
+    if (p == -1) {
+      head = leftId;
+    } else {
+      nextOf[p] = leftId;
+    }
+    if (n != -1) {
+      prevOf[n] = rightId;
+    }
+
+    heap.push(lengthSquaredOf(leftId), leftId);
+    heap.push(lengthSquaredOf(rightId), rightId);
+    remainingSplits--;
+  }
+
+  final List<CubicSegment> ordered = <CubicSegment>[];
+  for (int id = head; id != -1; id = nextOf[id]) {
+    ordered.add(segs[id]);
+  }
+  return CubicContour(contour.start, ordered);
+}
+
+/// A minimal binary max-heap over `(key, value)` pairs, keyed by [double].
+/// Used by [subdivideToCount] to repeatedly pick the largest remaining
+/// chord length in O(log n) instead of an O(n) linear scan.
+class _MaxHeap {
+  final List<double> _keys = <double>[];
+  final List<int> _values = <int>[];
+
+  void push(double key, int value) {
+    _keys.add(key);
+    _values.add(value);
+    int i = _keys.length - 1;
+    while (i > 0) {
+      final int parent = (i - 1) ~/ 2;
+      if (_keys[parent] >= _keys[i]) break;
+      _swap(i, parent);
+      i = parent;
+    }
+  }
+
+  int pop() {
+    final int top = _values[0];
+    final int last = _keys.length - 1;
+    _swap(0, last);
+    _keys.removeLast();
+    _values.removeLast();
+    int i = 0;
+    while (true) {
+      final int left = 2 * i + 1;
+      final int right = 2 * i + 2;
+      int largest = i;
+      if (left < _keys.length && _keys[left] > _keys[largest]) {
+        largest = left;
+      }
+      if (right < _keys.length && _keys[right] > _keys[largest]) {
+        largest = right;
+      }
+      if (largest == i) break;
+      _swap(i, largest);
+      i = largest;
+    }
+    return top;
+  }
+
+  void _swap(int i, int j) {
+    final double k = _keys[i];
+    _keys[i] = _keys[j];
+    _keys[j] = k;
+    final int v = _values[i];
+    _values[i] = _values[j];
+    _values[j] = v;
+  }
 }
 
 /// Subdivides both contours as needed so they end up with the same,
@@ -255,6 +364,11 @@ CubicContour rotatedCubicContour(CubicContour contour, int shift) {
 /// pinches in around the perimeter — [lobes] times per full turn, rotated
 /// by [phase] — so the result is a genuinely different, wavy shape, not
 /// just a transformed copy of the original.
+///
+/// Returns [contour] unchanged if [amplitude] is `0` or non-finite —
+/// `MorphOptions.selfWobbleDetour`'s own range check is `assert`-only (see
+/// there), so a `NaN`/`Infinity` amplitude reaching here in a release build
+/// would otherwise warp every point to a non-finite position.
 CubicContour wobbledContourAround(
   CubicContour contour,
   Offset center,
@@ -262,7 +376,7 @@ CubicContour wobbledContourAround(
   int lobes, {
   double phase = 0.0,
 }) {
-  if (amplitude == 0) return contour;
+  if (amplitude == 0 || !amplitude.isFinite) return contour;
   Offset warp(Offset p) {
     final double dx = p.dx - center.dx;
     final double dy = p.dy - center.dy;
@@ -297,10 +411,21 @@ CubicContour decimateToMaxSegments(CubicContour contour, int maxSegments) {
   final int n = contour.segments.length;
   if (n <= maxSegments) return contour;
   final List<Offset> vertices = contour.vertices;
-  final int stride = (n / maxSegments).ceil();
+  // Windows are sized by dividing `n` into `maxSegments` evenly-as-possible
+  // slices (each `n ~/ maxSegments` or one more), rather than a fixed
+  // `ceil(n / maxSegments)` stride: a fixed stride only lands on exactly
+  // `maxSegments` windows when it evenly divides `n`, and otherwise
+  // overshoots the stride to the next integer, which can nearly halve the
+  // kept-vertex count for an `n` just above `maxSegments` (e.g. n=2001,
+  // maxSegments=2000 would keep ~1001 vertices with a fixed stride of 2,
+  // versus 2000 here).
   final List<Offset> kept = <Offset>[
-    for (int i = 0; i < n; i += stride)
-      _mostSalientVertex(vertices, i, math.min(i + stride, n)),
+    for (int k = 0; k < maxSegments; k++)
+      _mostSalientVertex(
+        vertices,
+        (k * n) ~/ maxSegments,
+        ((k + 1) * n) ~/ maxSegments,
+      ),
   ];
   final Offset start = kept.first;
   final List<CubicSegment> segments = <CubicSegment>[
