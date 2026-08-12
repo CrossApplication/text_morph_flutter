@@ -125,9 +125,12 @@ class TextMorph {
        _idlePulseAmount = idlePulseAmount;
 
   /// Builds a morph from [from] to [to], both rendered as [Font] text, at
-  /// [fontSize]. A convenience wrapper around [TextMorph.between] for the
-  /// common text-to-text case; see there for [style], [stagger], and
-  /// [options].
+  /// [fontSize]. The specialized, text-only convenience wrapper — pass
+  /// plain strings instead of building [TextSource]s by hand. Use
+  /// [TextMorph.between] instead (this constructor's unnamed-vs-named
+  /// pairing reads backwards from the usual convention) whenever either
+  /// endpoint is a [ShapeSource], or is already a [TextSource] you're
+  /// holding onto; see there for [style], [stagger], and [options].
   ///
   /// [font] must produce cubic-normalized outlines (the default for
   /// [Font.generateGlyphPaths]); see [PathMorph] for contour alignment
@@ -156,7 +159,9 @@ class TextMorph {
   }
 
   /// Builds a morph from [from] to [to] — any combination of [TextSource]
-  /// and [ShapeSource] — resolved at [fontSize]'s reference scale.
+  /// and [ShapeSource] — resolved at [fontSize]'s reference scale. This is
+  /// the general-purpose constructor; the unnamed [TextMorph] constructor is
+  /// the text-only specialization built on top of this one.
   ///
   /// [from] is resolved at [fromFontSize] instead whenever it differs from
   /// [fontSize] — [pathAt]/[frameAt] then animate the size change alongside
@@ -220,6 +225,17 @@ class TextMorph {
         : style;
 
     final bool canAlignByGlyph = from is TextSource && to is TextSource;
+    // `alignment`'s default (`GlyphAlignment.diff`) can't be told apart from
+    // an explicit choice here, so only `stagger` (whose default, `0.0`, is
+    // unambiguous) gets an assertion — see the class doc's "Per-glyph
+    // alignment only makes sense when both sides are TextSource" paragraph
+    // for what silently happens instead when this doesn't hold.
+    assert(
+      canAlignByGlyph || stagger == 0.0,
+      'TextMorph.between: `stagger` has no effect unless both `from` and '
+      '`to` are TextSource — it is silently ignored whenever either side is '
+      'a ShapeSource.',
+    );
     final List<_Slot> slots =
         canAlignByGlyph && options.alignment != GlyphAlignment.wholePath
         ? _buildAlignedSlots(

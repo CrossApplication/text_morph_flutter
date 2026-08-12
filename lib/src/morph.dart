@@ -70,6 +70,16 @@ class Morph extends StatefulWidget {
 
   /// The morph endpoint currently displayed. Changing this triggers a
   /// morph animation from the previously displayed source.
+  ///
+  /// Change detection compares [target] with `==`. [TextSource] implements
+  /// value equality specifically so a fresh instance built inline in every
+  /// `build()` still compares equal when nothing actually changed — the
+  /// common case. [ShapeSource] does not: it compares by identity (see its
+  /// doc comment), so passing a [ShapeSource] built inline compares unequal
+  /// on every rebuild and restarts the morph animation from scratch each
+  /// time, even when the shape itself hasn't changed. Build and store a
+  /// [ShapeSource] once (e.g. a `static final` or an `initState` field) and
+  /// pass that same instance as [target] instead.
   final MorphSource target;
 
   /// Font size in logical pixels, before the ambient
@@ -213,6 +223,37 @@ class Morph extends StatefulWidget {
   State<Morph> createState() => _MorphState();
 }
 
+/// A `from`/`to` pair for one continuously-morphed widget-level field
+/// (ascender/descender, color, stroke color, stroke width, ...), bundling
+/// the interrupted-transition resync logic every one of `_MorphState`'s
+/// animatable fields otherwise needs by hand — mirroring the same fix
+/// `_MorphState._rebuildFor` already applies to the shape itself (see
+/// [resync]).
+class _LerpField<T> {
+  _LerpField(T initial, this._lerp) : from = initial, to = initial;
+
+  T from;
+  T to;
+  final T Function(T a, T b, double t) _lerp;
+
+  /// Whether [to] differs from [newTo] under [T]'s own `==`.
+  bool changed(T newTo) => newTo != to;
+
+  /// Resyncs [from] to wherever this field actually sits right now — [to]
+  /// at rest, or the live interpolated value mid-transition when
+  /// [interrupting] — then repoints [to] at [newTo]. Without this,
+  /// restarting the controller at `t = 0` would snap this field backwards to
+  /// its old [from] instead of continuing from its current mid-transition
+  /// value.
+  void resync(T newTo, {required bool interrupting, required double t}) {
+    from = interrupting ? _lerp(from, to, t) : to;
+    to = newTo;
+  }
+
+  /// This field's interpolated value at [t].
+  T at(double t) => _lerp(from, to, t);
+}
+
 class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late CurvedAnimation _curved;
@@ -243,28 +284,20 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   // the one time that guess should be corrected in place rather than treated
   // as a color change to animate away from (see `didChangeDependencies`).
   bool _colorDependenciesInitialized = false;
-  // The line-metrics transition's endpoints — mirror `_fromColor`/`_toColor`
-  // below rather than a single fixed value, so the vertical centering offset
-  // (derived from these in `build()`) animates in step with the shape's own
-  // size change instead of snapping to the new fontSize's metrics the
-  // instant a transition starts, which would center a still-small "from"
-  // shape as if it already had the new, larger size.
-  late double _fromAscender;
-  late double _toAscender;
-  late double _fromDescender;
-  late double _toDescender;
-  // The color transition's endpoints — mirrors `_displayedTarget`/`_morph`'s
-  // from/to shape pair, but kept as plain values (rather than baked into a
-  // geometry object) since a color pair only ever needs `Color.lerp` at
-  // paint time. `_toColor` etc. double as "the color last intended", the
-  // same role `_displayedTarget` plays for shape, so a later change is
-  // compared against these rather than `oldWidget` directly.
-  late Color _fromColor;
-  late Color _toColor;
-  late Color? _fromStrokeColor;
-  late Color? _toStrokeColor;
-  late double _fromStrokeWidth;
-  late double _toStrokeWidth;
+  // The line-metrics transition's endpoints, the color transition's
+  // endpoints, and the stroke's endpoints — each a `_LerpField` (see below),
+  // bundling the from/to pair with the interrupted-transition resync logic
+  // every one of these fields otherwise needed by hand. Kept as plain
+  // values (never baked into `_morph`'s geometry object) since each only
+  // ever needs a scalar/`Color.lerp` at paint time, not a full contour lerp.
+  // `.to` doubles as "the value last intended", the same role
+  // `_displayedTarget` plays for shape, so a later change is compared
+  // against it rather than `oldWidget` directly.
+  late final _LerpField<double> _ascender;
+  late final _LerpField<double> _descender;
+  late final _LerpField<Color> _color;
+  late final _LerpField<Color?> _strokeColor;
+  late final _LerpField<double> _strokeWidth;
 
   double _resolvedFontSize(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(widget.fontSize);
@@ -324,16 +357,11 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     );
     _morphFontSize = widget.fontSize;
     final (double ascender, double descender) = _metricsFor(widget.fontSize);
-    _fromAscender = ascender;
-    _toAscender = ascender;
-    _fromDescender = descender;
-    _toDescender = descender;
-    _fromColor = widget.color;
-    _toColor = widget.color;
-    _fromStrokeColor = widget.strokeColor;
-    _toStrokeColor = widget.strokeColor;
-    _fromStrokeWidth = widget.strokeWidth;
-    _toStrokeWidth = widget.strokeWidth;
+    _ascender = _LerpField<double>(ascender, _lerpD);
+    _descender = _LerpField<double>(descender, _lerpD);
+    _color = _LerpField<Color>(widget.color, _lerpColor);
+    _strokeColor = _LerpField<Color?>(widget.strokeColor, Color.lerp);
+    _strokeWidth = _LerpField<double>(widget.strokeWidth, _lerpD);
   }
 
   TextMorph _buildMorph({
@@ -379,17 +407,17 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       // the `colorChanged` check below treat it as a color change to
       // animate away from on the very first frame.
       _colorDependenciesInitialized = true;
-      _fromColor = resolvedColor;
-      _toColor = resolvedColor;
-      _fromStrokeColor = resolvedStrokeColor;
-      _toStrokeColor = resolvedStrokeColor;
-      _fromStrokeWidth = resolvedStrokeWidth;
-      _toStrokeWidth = resolvedStrokeWidth;
+      _color.from = resolvedColor;
+      _color.to = resolvedColor;
+      _strokeColor.from = resolvedStrokeColor;
+      _strokeColor.to = resolvedStrokeColor;
+      _strokeWidth.from = resolvedStrokeWidth;
+      _strokeWidth.to = resolvedStrokeWidth;
     }
     final bool colorChanged =
-        resolvedColor != _toColor ||
-        resolvedStrokeColor != _toStrokeColor ||
-        resolvedStrokeWidth != _toStrokeWidth;
+        _color.changed(resolvedColor) ||
+        _strokeColor.changed(resolvedStrokeColor) ||
+        _strokeWidth.changed(resolvedStrokeWidth);
     if (resolvedFontSize == _morphFontSize &&
         resolvedLineAlign == _resolvedLineAlign &&
         !colorChanged) {
@@ -439,9 +467,9 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     final Color? resolvedStrokeColor = _resolvedStrokeColor(context);
     final double resolvedStrokeWidth = _resolvedStrokeWidth(context);
     final bool colorChanged =
-        resolvedColor != _toColor ||
-        resolvedStrokeColor != _toStrokeColor ||
-        resolvedStrokeWidth != _toStrokeWidth;
+        _color.changed(resolvedColor) ||
+        _strokeColor.changed(resolvedStrokeColor) ||
+        _strokeWidth.changed(resolvedStrokeWidth);
     final bool needsRebuild =
         targetChanged ||
         metricsChanged ||
@@ -483,6 +511,13 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     required bool targetChanged,
     required bool colorChanged,
   }) {
+    // Resync unconditionally (a cheap no-op assignment when unchanged) so a
+    // `curve` change landing in the same widget update as `target`/`style`/
+    // color etc. isn't silently dropped — this method is the only rebuild
+    // path that change can arrive through, since the `else if` branch in
+    // `didUpdateWidget` that otherwise handles a curve-only change is never
+    // reached when `needsRebuild` is also true.
+    _curved.curve = widget.curve;
     final bool interrupting = _controller.isAnimating;
     final MorphSource from = interrupting
         ? _InterpolatedSnapshot(_morph, _curved.value, _morphFontSize)
@@ -509,35 +544,27 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // it for the whole transition instead of just for one instantaneous
     // frame.
     final (double ascender, double descender) = _metricsFor(resolvedFontSize);
-    _fromAscender = interrupting
-        ? _lerpD(_fromAscender, _toAscender, _curved.value)
-        : _toAscender;
-    _fromDescender = interrupting
-        ? _lerpD(_fromDescender, _toDescender, _curved.value)
-        : _toDescender;
-    _toAscender = ascender;
-    _toDescender = descender;
-    // Resync the color pair's "from" to whatever is actually on screen right
-    // now before repointing "to" at the latest widget values — the same
-    // interrupted-transition fix `from` above applies to shape, applied to
-    // `Color.lerp` instead of a shape snapshot. This must run even when only
-    // `interrupting` is true (color itself didn't change): restarting the
-    // controller at `t = 0` below would otherwise snap the color backwards
-    // to its old "from" instead of continuing from its current mid-fade
-    // value. When at rest, `_fromColor` was already equal to `_toColor`, so
-    // this is a no-op.
-    _fromColor = interrupting
-        ? Color.lerp(_fromColor, _toColor, _curved.value)!
-        : _toColor;
-    _fromStrokeColor = interrupting
-        ? Color.lerp(_fromStrokeColor, _toStrokeColor, _curved.value)
-        : _toStrokeColor;
-    _fromStrokeWidth = interrupting
-        ? _lerpD(_fromStrokeWidth, _toStrokeWidth, _curved.value)
-        : _toStrokeWidth;
-    _toColor = resolvedColor;
-    _toStrokeColor = resolvedStrokeColor;
-    _toStrokeWidth = resolvedStrokeWidth;
+    _ascender.resync(ascender, interrupting: interrupting, t: _curved.value);
+    _descender.resync(descender, interrupting: interrupting, t: _curved.value);
+    // Resync the color/stroke pairs' "from" to whatever is actually on
+    // screen right now before repointing "to" at the latest widget values —
+    // the same interrupted-transition fix `from` above applies to shape.
+    // This must run even when only `interrupting` is true (color itself
+    // didn't change): restarting the controller at `t = 0` below would
+    // otherwise snap the color backwards to its old "from" instead of
+    // continuing from its current mid-fade value. When at rest, `.from` was
+    // already equal to `.to`, so this is a no-op.
+    _color.resync(resolvedColor, interrupting: interrupting, t: _curved.value);
+    _strokeColor.resync(
+      resolvedStrokeColor,
+      interrupting: interrupting,
+      t: _curved.value,
+    );
+    _strokeWidth.resync(
+      resolvedStrokeWidth,
+      interrupting: interrupting,
+      t: _curved.value,
+    );
     // Only (re)start the animation if there's actually a transition to
     // play — a bare option/fontSize change landing while at rest
     // (`from == to == widget.target` above) should just re-bake the
@@ -550,6 +577,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   }
 
   static double _lerpD(double a, double b, double t) => a + (b - a) * t;
+  static Color _lerpColor(Color a, Color b, double t) => Color.lerp(a, b, t)!;
 
   // Ascender/descender are pure font-level metrics (see glyph_path's
   // TextPathResult), unaffected by which string is requested — an empty
@@ -590,16 +618,16 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
             painter: _MorphPainter(
               morph: _morph,
               t: t,
-              fromColor: _fromColor,
-              toColor: _toColor,
-              fromStrokeColor: _fromStrokeColor,
-              toStrokeColor: _toStrokeColor,
-              fromStrokeWidth: _fromStrokeWidth,
-              toStrokeWidth: _toStrokeWidth,
+              fromColor: _color.from,
+              toColor: _color.to,
+              fromStrokeColor: _strokeColor.from,
+              toStrokeColor: _strokeColor.to,
+              fromStrokeWidth: _strokeWidth.from,
+              toStrokeWidth: _strokeWidth.to,
               paintBuilder: widget.paintBuilder,
               strokePaintBuilder: widget.strokePaintBuilder,
-              ascender: _lerpD(_fromAscender, _toAscender, t),
-              descender: _lerpD(_fromDescender, _toDescender, t),
+              ascender: _ascender.at(t),
+              descender: _descender.at(t),
               alignFraction: _resolveAlignFraction(
                 widget.textAlign,
                 Directionality.of(context),

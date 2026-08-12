@@ -61,6 +61,18 @@ void main() {
       expect(same.segments.length, 4);
       expect(same.vertices, square.vertices);
     });
+
+    test('a 0-segment ("point") contour subdivides without throwing, '
+        'staying collapsed to its own start point (regression: used to '
+        'throw RangeError indexing an empty segment list)', () {
+      const Offset point = Offset(3, 4);
+      const CubicContour degenerate = CubicContour(point, <CubicSegment>[]);
+      final CubicContour subdivided = subdivideToCount(degenerate, 6);
+      expect(subdivided.segments.length, 6);
+      for (final Offset v in subdivided.vertices) {
+        expect(v, point);
+      }
+    });
   });
 
   group('decimateToMaxSegments', () {

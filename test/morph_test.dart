@@ -319,6 +319,39 @@ void main() {
     );
 
     testWidgets(
+      'a curve change landing in the same update as a target change is '
+      'applied immediately rather than dropped (regression: _rebuildFor '
+      'never resynced _curved.curve, so it stayed stuck on the old curve '
+      'until curve changed again in isolation)',
+      (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 1000);
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'A'),
+            curve: Curves.linear,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'B'),
+            curve: Curves.easeIn,
+            duration: duration,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+
+        // Curves.easeIn accelerates from a standstill, so halfway through
+        // duration it should sit well below the linear midpoint (0.5) — if
+        // the curve change were dropped and the old Curves.linear silently
+        // kept driving the animation instead, `t` would land at exactly 0.5.
+        expect(currentFrame(tester).t, lessThan(0.4));
+      },
+    );
+
+    testWidgets(
       'retargeting mid-animation continues from the actual on-screen shape '
       'instead of snapping to the previous target (regression)',
       (WidgetTester tester) async {

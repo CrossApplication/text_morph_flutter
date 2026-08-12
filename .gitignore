@@ -20,3 +20,10 @@ coverage/
 # Project-specific
 CLAUDE.md
 .claude/
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.p12
+service-account*.json

@@ -166,6 +166,14 @@ List<PathCommand> cubicContourToCommands(CubicContour contour) {
 /// if it already has at least [targetCount] segments.
 CubicContour subdivideToCount(CubicContour contour, int targetCount) {
   List<CubicSegment> segments = List<CubicSegment>.of(contour.segments);
+  // A 0-segment ("point") contour has nothing to split — seed one degenerate
+  // segment at `start` so the loop below has something to subdivide, the
+  // same point-preserving degenerate shape `collapsedTo` builds directly.
+  if (segments.isEmpty && targetCount > 0) {
+    segments = <CubicSegment>[
+      CubicSegment(contour.start, contour.start, contour.start),
+    ];
+  }
 
   while (segments.length < targetCount) {
     int splitIndex = 0;

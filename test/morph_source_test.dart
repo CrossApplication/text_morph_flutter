@@ -333,6 +333,28 @@ void main() {
       expect(bounds.height, closeTo(_fontSize / 2, 0.001));
     });
 
+    test('a zero-height sourceBounds falls back to an unscaled fit instead '
+        'of skipping the origin shift entirely (regression: previously '
+        'returned the raw, untranslated contours and ignored fontSize)', () {
+      // A flat line at y=5, from x=10 to x=20 — zero height.
+      final ShapeSource shape = ShapeSource(<Contour>[
+        _squareContour(10, 5, 20, 5),
+      ], sourceBounds: const ui.Rect.fromLTRB(10, 5, 20, 5));
+
+      final ui.Rect bounds = _pathOf(
+        shape
+            .resolveElements(_fontSize, textAlign: TextAlign.left)
+            .single
+            .contours,
+      ).getBounds();
+      // No height to scale fontSize against, so the fit factor falls back
+      // to 1.0 — but the shape is still shifted so its origin lands at
+      // (0, 0) instead of staying at its original (10, 5).
+      expect(bounds.left, closeTo(0, 0.001));
+      expect(bounds.top, closeTo(0, 0.001));
+      expect(bounds.width, closeTo(10, 0.001));
+    });
+
     test('flipY negates Y and keeps winding/fill correct for a hole', () {
       final Contour outer = _squareContour(0, 0, 20, 20);
       final Contour holeReversed = Contour(

@@ -423,10 +423,10 @@ class ShapeSource extends MorphSource {
   }) {
     // A single shape has no lines to align.
     final ui.Rect bounds = _sourceBounds ?? _boundsOf(_contours);
-    if (bounds.height <= 0) {
-      return <GlyphPathResult>[_glyphOf(_contours, bounds.width)];
-    }
-    final double factor = fontSize / bounds.height;
+    // A zero/negative-height box (e.g. a single horizontal line, or an empty
+    // shape) has no meaningful height to fit fontSize against — fall back to
+    // an unscaled fit rather than skipping the origin shift too.
+    final double factor = bounds.height > 0 ? fontSize / bounds.height : 1.0;
     // bounds.top holds the smaller of the two Y bounds passed to
     // Rect.fromLTRB in _boundsOf — i.e. the shape's lowest point in this
     // library's Y-up convention — so shifting it to 0 rests the shape on
