@@ -113,6 +113,89 @@ void main() {
     });
   });
 
+  group('subdivideBothToCount', () {
+    test('splits the same original segment index in both contours, not '
+        'each contour\'s own longest-chord segment (regression: '
+        '_densifyForWobble used to call subdivideToCount independently on '
+        'each side, which picks different indices for differently-shaped '
+        'contours and breaks the index-for-index vertex correspondence '
+        'alignContourPair already established between them)', () {
+      // A uniform square: every edge the same length, so which edges get
+      // split is only meaningful relative to index, not length.
+      final CubicContour a = cubicContourFromContour(_square());
+
+      // A quadrilateral whose longest edge is deliberately at index 1 —
+      // the opposite of a naive "longest chord first" pick landing on
+      // indices 0/1. Every coordinate is an integer so each edge's exact
+      // midpoint (an integer or a clean `.5`) is exactly representable as
+      // a double, keeping the equality checks below free of unrelated
+      // floating-point rounding noise.
+      final CubicContour b = cubicContourFromContour(
+        _contourFromCommands(<PathCommand>[
+          MoveTo(0, 0),
+          LineTo(0, 10),
+          LineTo(1000, 20),
+          LineTo(300, 10),
+          ClosePath(),
+        ]),
+      );
+      expect(a.segments.length, 4);
+      expect(b.segments.length, 4);
+
+      final (CubicContour splitA, CubicContour splitB) = subdivideBothToCount(
+        a,
+        b,
+        6,
+      );
+      expect(splitA.segments.length, 6);
+      expect(splitB.segments.length, 6);
+
+      // Both must split original edges 0 and 1 (the two segments that
+      // absorb the 2 extra splits by index) and leave edges 2 and 3 alone
+      // — regardless of which edge is actually longest in each contour.
+      expect(
+        splitA.vertices,
+        containsAll(<Offset>[const Offset(5, 0), const Offset(10, 5)]),
+        reason:
+            'edges 0 and 1 of the square must each be split at their '
+            'midpoint',
+      );
+      expect(
+        splitA.vertices,
+        isNot(containsAll(<Offset>[const Offset(5, 10), const Offset(0, 5)])),
+        reason: 'edges 2 and 3 of the square must be left unsplit',
+      );
+      expect(
+        splitB.vertices,
+        containsAll(<Offset>[const Offset(0, 5), const Offset(500, 15)]),
+        reason:
+            'edges 0 and 1 of the quadrilateral must each be split at '
+            'their midpoint, even though edge 1 (not edge 0 or 1 by '
+            'length rank) is the longest edge overall',
+      );
+      expect(
+        splitB.vertices,
+        isNot(
+          containsAll(<Offset>[const Offset(650, 15), const Offset(150, 5)]),
+        ),
+        reason: 'edges 2 and 3 of the quadrilateral must be left unsplit',
+      );
+    });
+
+    test('leaves both contours unchanged if already at or above the '
+        'target', () {
+      final CubicContour a = cubicContourFromContour(_square());
+      final CubicContour b = cubicContourFromContour(_square());
+      final (CubicContour splitA, CubicContour splitB) = subdivideBothToCount(
+        a,
+        b,
+        2,
+      );
+      expect(splitA.vertices, a.vertices);
+      expect(splitB.vertices, b.vertices);
+    });
+  });
+
   group('decimateToMaxSegments', () {
     CubicContour manySidedPolygon(int sides) {
       final List<PathCommand> commands = <PathCommand>[

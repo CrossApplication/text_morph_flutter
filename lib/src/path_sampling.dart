@@ -45,6 +45,16 @@ const int _maxContoursFromPath = 500;
 /// A sub-path with fewer than two sampled points (a degenerate/empty
 /// sub-path) is skipped.
 ///
+/// Every sampled sub-path is closed with a straight edge back to its first
+/// point regardless of [ui.PathMetric.isClosed] — `PathMorph`'s whole
+/// contour model (winding-based solid/hole classification, cyclic vertex
+/// alignment) assumes a closed, fillable loop, so an intentionally *open*
+/// sub-path (e.g. a hand-drawn checkmark stroke built without a trailing
+/// `close()`) still gets a synthetic closing edge added here, which for
+/// fill purposes matches how `dart:ui` already treats an open path
+/// implicitly — but note this can still change the silhouette [PathMorph]
+/// pairs against for a shape whose open ends aren't already coincident.
+///
 /// Regardless of [sampleSpacing], no sub-path contributes more than
 /// [_maxStepsPerSubPath] vertices, and no more than [_maxContoursFromPath]
 /// sub-paths are sampled — see there.

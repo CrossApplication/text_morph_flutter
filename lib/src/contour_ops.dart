@@ -144,13 +144,13 @@ List<PathCommand> cubicContourToCommands(CubicContour contour) {
 }
 
 /// Splits [segment] (starting from [segStart]) into two cubic segments via
-/// De Casteljau subdivision at `t=0.5`. The concatenation of the two results
-/// traces exactly the same curve as the original.
-(CubicSegment, CubicSegment) _splitCubic(
+/// De Casteljau subdivision at parameter [t]. The concatenation of the two
+/// results traces exactly the same curve as the original.
+(CubicSegment, CubicSegment) _splitCubicAt(
   Offset segStart,
   CubicSegment segment,
+  double t,
 ) {
-  const double t = 0.5;
   final Offset p01 = lerpOffset(segStart, segment.c1, t);
   final Offset p12 = lerpOffset(segment.c1, segment.c2, t);
   final Offset p23 = lerpOffset(segment.c2, segment.end, t);
@@ -158,6 +158,32 @@ List<PathCommand> cubicContourToCommands(CubicContour contour) {
   final Offset p123 = lerpOffset(p12, p23, t);
   final Offset p0123 = lerpOffset(p012, p123, t);
   return (CubicSegment(p01, p012, p0123), CubicSegment(p123, p23, segment.end));
+}
+
+/// Splits [segment] (starting from [segStart]) into [count] cubic segments
+/// of equal parametric length, via repeated [_splitCubicAt]. Returns
+/// `[segment]` unchanged if [count] is at most 1.
+List<CubicSegment> _splitSegmentIntoN(
+  Offset segStart,
+  CubicSegment segment,
+  int count,
+) {
+  if (count <= 1) return <CubicSegment>[segment];
+  final List<CubicSegment> pieces = <CubicSegment>[];
+  Offset start = segStart;
+  CubicSegment remainder = segment;
+  for (int k = count; k > 1; k--) {
+    final (CubicSegment left, CubicSegment right) = _splitCubicAt(
+      start,
+      remainder,
+      1 / k,
+    );
+    pieces.add(left);
+    start = left.end;
+    remainder = right;
+  }
+  pieces.add(remainder);
+  return pieces;
 }
 
 /// Returns a [CubicContour] with exactly [targetCount] segments, reached by
@@ -236,9 +262,10 @@ CubicContour subdivideToCount(CubicContour contour, int targetCount) {
     }
     alive[id] = false;
 
-    final (CubicSegment left, CubicSegment right) = _splitCubic(
+    final (CubicSegment left, CubicSegment right) = _splitCubicAt(
       starts[id],
       segs[id],
+      0.5,
     );
     final int leftId = append(starts[id], left);
     final int rightId = append(left.end, right);
@@ -328,6 +355,44 @@ class _MaxHeap {
 (CubicContour, CubicContour) matchSegmentCount(CubicContour a, CubicContour b) {
   final int target = math.max(a.segments.length, b.segments.length);
   return (subdivideToCount(a, target), subdivideToCount(b, target));
+}
+
+/// Subdivides [a] and [b] together so *both* reach exactly [targetCount]
+/// segments, splitting the same original segment index into the same
+/// number of equal pieces in each. Unlike calling [subdivideToCount] on
+/// each independently — which picks each contour's own longest-chord
+/// segment to split, generally landing on different segment indices in [a]
+/// than in [b] since the two have different chord-length distributions —
+/// this keeps whatever index-for-index vertex correspondence
+/// [alignContourPair] already established between [a] and [b], since the
+/// split pattern here is chosen purely from segment count/index, never from
+/// either contour's own geometry.
+///
+/// Requires `a.segments.length == b.segments.length` (true of any pair
+/// [alignContourPair] has already aligned). Returns both contours unchanged
+/// if they already have at least [targetCount] segments, or have none.
+(CubicContour, CubicContour) subdivideBothToCount(
+  CubicContour a,
+  CubicContour b,
+  int targetCount,
+) {
+  assert(a.segments.length == b.segments.length);
+  final int n = a.segments.length;
+  if (n == 0 || n >= targetCount) return (a, b);
+
+  final int extra = targetCount - n;
+  final List<CubicSegment> outA = <CubicSegment>[];
+  final List<CubicSegment> outB = <CubicSegment>[];
+  Offset startA = a.start;
+  Offset startB = b.start;
+  for (int i = 0; i < n; i++) {
+    final int pieceCount = 1 + extra ~/ n + (i < extra % n ? 1 : 0);
+    outA.addAll(_splitSegmentIntoN(startA, a.segments[i], pieceCount));
+    outB.addAll(_splitSegmentIntoN(startB, b.segments[i], pieceCount));
+    startA = a.segments[i].end;
+    startB = b.segments[i].end;
+  }
+  return (CubicContour(a.start, outA), CubicContour(b.start, outB));
 }
 
 /// Returns a contour tracing the same closed loop as [contour] in the

@@ -175,7 +175,14 @@ class TextSource extends MorphSource {
     final double descender = font.descender * scale;
     final double lineHeight =
         (font.ascender - font.descender + font.lineGap) * scale;
-    return ascender - descender + (lineCount - 1) * lineHeight;
+    final double height = ascender - descender + (lineCount - 1) * lineHeight;
+    // A corrupted/malicious font can report unitsPerEm == 0 or a
+    // non-finite ascender/descender/lineGap; falling back to the same
+    // default every other MorphSource uses (fontSize itself, see the base
+    // class doc) keeps a bad font from propagating a NaN/Infinity into
+    // downstream layout math (e.g. Morph's screenOriginY), which trips a
+    // RenderBox "!size.isFinite" assertion.
+    return height.isFinite ? height : fontSize;
   }
 
   // `alignment` doesn't affect line breaking/count (only each line's own
@@ -230,6 +237,15 @@ class TextSource extends MorphSource {
         chunks.add(_BidiChunk(current, isolated: true));
         current = <int>[];
         isolated = false;
+      } else if (rune == _lri || rune == _pdi) {
+        // An LRI encountered while already isolated (a nested isolate —
+        // unsupported, see `embedLtr`'s doc) or a PDI encountered while not
+        // isolated (unmatched/stray — e.g. from nesting `embedLtr` calls,
+        // which produces a trailing PDI with no LRI left to close) is
+        // dropped rather than falling through to ordinary text, matching
+        // `embedLtr`'s documented "neither character ever reaches font"
+        // contract for any unmatched isolate marker.
+        continue;
       } else {
         current.add(rune);
       }

@@ -477,18 +477,13 @@ class PathMorph {
     List<_ContourGeometry> solidGeometry,
     List<_ContourGeometry> holeGeometry,
   ) {
-    if (holeGeometry.isEmpty) {
-      // Same zero-area skip as the loop below (see its own comment) — a
-      // fully collapsed `growing`/`shrinking` pair's point-endpoint has no
-      // visual contribution, but this fast path builds one `Path` via
-      // `addPath`-equivalent commands the same way that loop's `addPath`
-      // call does, so it needs the same skip to avoid silently widening
-      // `getBounds()` to include a point nothing is actually drawn at.
-      return pathForContours(<Contour>[
-        for (final _ContourGeometry solid in solidGeometry)
-          if (!solid.bounds.isEmpty) solid.contour,
-      ]);
-    }
+    // No separate fast path for `holeGeometry.isEmpty`: the loop below
+    // already degrades to that case correctly and cheaply on its own —
+    // `holeBounds` is empty, so `relevantHoles` is empty for every solid,
+    // so `cutSolid = solidPath` reuses each solid's cached `Path` directly
+    // (see `_cachedGeometryAt`) with no `Path.combine` boolean op — so a
+    // separate branch would only risk (as it once did) reconstructing a
+    // fresh `Path` from raw contour commands instead of reusing that cache.
     final List<ui.Rect> holeBounds = <ui.Rect>[
       for (final _ContourGeometry hole in holeGeometry) hole.bounds,
     ];
@@ -698,14 +693,22 @@ class PathMorph {
   // (area ∝ scale²), reading as "nothing, then a sudden pop" — so instead
   // the lerp parameter itself is sqrt-remapped, making the area change
   // linearly with `t`.
+  //
+  // Only the sqrt's own domain (its argument going negative) is guarded
+  // against, not the overshoot itself: a growing pair's natural collapse
+  // point is t == 0, so overshoot past t == 1 (e.g. Curves.elasticOut's
+  // bounce) is a valid, real sqrt(t) and must keep extrapolating like a
+  // matched pair does, or the bounce would silently vanish for any
+  // newly-appearing contour while its matched siblings keep bouncing.
+  // Symmetric for shrinking, whose collapse point is t == 1.
   static double _areaCorrectedT(_PairKind kind, double t) {
     switch (kind) {
       case _PairKind.matched:
         return t;
       case _PairKind.growing:
-        return math.sqrt(t.clamp(0.0, 1.0));
+        return math.sqrt(math.max(0.0, t));
       case _PairKind.shrinking:
-        return 1 - math.sqrt((1 - t).clamp(0.0, 1.0));
+        return 1 - math.sqrt(math.max(0.0, 1 - t));
     }
   }
 
@@ -1268,10 +1271,7 @@ class PathMorph {
     CubicContour alignedB,
   ) {
     final int target = math.max(alignedA.segments.length, _minWobbleSegments);
-    return (
-      subdivideToCount(alignedA, target),
-      subdivideToCount(alignedB, target),
-    );
+    return subdivideBothToCount(alignedA, alignedB, target);
   }
 
   /// Builds the two-hop "self wobble" detour for a matched pair: [alignedA]

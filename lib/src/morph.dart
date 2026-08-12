@@ -621,7 +621,17 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       '',
       fontSize: fontSize,
     );
-    return (result.ascender, result.descender);
+    final double ascender = result.ascender;
+    final double descender = result.descender;
+    // A corrupted/malicious font can report a non-finite ascender or
+    // descender; falling back to values that reproduce MorphSource's own
+    // default reference height (fontSize, with descender at 0) keeps a bad
+    // font from propagating NaN/Infinity into screenOriginY below, which
+    // trips a RenderBox "!size.isFinite" assertion.
+    if (!ascender.isFinite || !descender.isFinite) {
+      return (fontSize, 0.0);
+    }
+    return (ascender, descender);
   }
 
   @override

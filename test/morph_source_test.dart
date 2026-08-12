@@ -230,6 +230,25 @@ void main() {
       expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'CDBA');
     });
 
+    test('nesting embedLtr calls strips every isolate marker instead of '
+        'leaking the unmatched ones into the rendered glyph run '
+        '(regression: _mirroredLine only recognized a PDI while already '
+        'isolated and an LRI while not — an LRI hit while already '
+        'isolated, or a PDI hit while not isolated, fell through to '
+        'ordinary text instead of being dropped, contradicting embedLtr\'s '
+        'own doc that an unmatched marker never reaches the font)', () {
+      final TextSource source = TextSource(
+        font: font,
+        text: TextSource.embedLtr(TextSource.embedLtr('CD')),
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'CD');
+    });
+
     test('embedLtr with no rtlScript is inert plumbing (the caller has no '
         'reason to call it, but nothing breaks if they do outside of '
         'rtlScript text) — the isolate markers just pass straight through '

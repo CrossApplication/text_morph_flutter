@@ -9,6 +9,12 @@ CLAUDE.md
 *.iml
 *.pem
 *.p12
+*.jks
+*.keystore
 service-account*.json
+google-services.json
+GoogleService-Info.plist
+local.properties
+*.mobileprovision
 
 test/

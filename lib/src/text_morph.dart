@@ -890,10 +890,15 @@ class TextMorph {
     double stagger,
     Curve staggerCurve,
   ) {
-    if (stagger == 0) return (0.0, 1.0);
-    final double positionFraction = slotCount <= 1
-        ? 0.0
-        : index / (slotCount - 1);
+    // A single slot has nothing to stagger relative to — the same "stagger
+    // has no effect" contract TextMorph.between documents for
+    // GlyphAlignment.wholePath and non-text sources, which also always
+    // resolve to exactly one slot. Without this, `positionFraction` below
+    // would be forced to 0 for a lone slot (e.g. a single-character
+    // per-glyph-aligned morph), squeezing the window to (0, 1 - stagger)
+    // instead of using the full timeline.
+    if (stagger == 0 || slotCount <= 1) return (0.0, 1.0);
+    final double positionFraction = index / (slotCount - 1);
     final double curved = staggerCurve.transform(positionFraction);
     final double begin = curved * stagger;
     final double end = 1.0 - (1.0 - curved) * stagger;

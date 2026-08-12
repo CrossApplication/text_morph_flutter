@@ -431,6 +431,32 @@ void main() {
       },
     );
 
+    test('a single per-glyph-aligned slot uses the full [0, 1] timeline '
+        'under a non-zero stagger, instead of squeezing into '
+        '(0, 1 - stagger) (regression: _staggerWindow forced '
+        'positionFraction to 0 for any slotCount <= 1, which is correct '
+        'for GlyphAlignment.wholePath/non-text sources — genuinely always '
+        'one slot — but also fired for an ordinary single-character '
+        'per-glyph-aligned morph like "I" -> "L", leaving it fully settled '
+        'for the last `stagger` fraction of the animation instead of '
+        'animating the whole way)', () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'I',
+        to: 'L',
+        fontSize: _fontSize,
+        stagger: 0.3,
+      );
+
+      // Under the old squeezed window (0, 0.7), t=0.7 was already fully
+      // settled at "to" — indistinguishable from t=1. Fixed, it must still
+      // be mid-transition.
+      expect(
+        morph.pathAt(0.7).getBounds() == morph.pathAt(1.0).getBounds(),
+        isFalse,
+      );
+    });
+
     test('a t outside [0, 1] (from an overshoot animation curve) keeps '
         'extrapolating an unstaggered morph instead of snapping every slot '
         'to its flat endpoint shape (regression: _Slot.windowed used to '

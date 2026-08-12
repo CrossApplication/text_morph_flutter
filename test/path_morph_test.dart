@@ -100,6 +100,28 @@ void main() {
       expect(morph.pathAt(-0.2).getBounds().right, lessThan(10));
     });
 
+    test('an unmatched (growing/shrinking) contour keeps extrapolating '
+        'past its natural endpoint under an overshoot curve, instead of '
+        'pinning to full/zero size the instant t reaches 1/0 (regression: '
+        '_areaCorrectedT used to clamp t to [0, 1] before its sqrt remap, '
+        'silently killing the bounce for any newly-appearing/disappearing '
+        'contour while its matched siblings kept bouncing)', () {
+      final List<Contour> square = <Contour>[_squareContour(0, 0, 10, 10)];
+      const List<Contour> empty = <Contour>[];
+
+      final PathMorph growing = PathMorph(from: empty, to: square);
+      // t=1: full size. t=1.2 (post-target overshoot): area-corrected
+      // scale is sqrt(t), so it must keep growing past full size.
+      expect(growing.pathAt(1.0).getBounds().right, closeTo(10, 0.01));
+      expect(growing.pathAt(1.2).getBounds().right, greaterThan(10));
+
+      final PathMorph shrinking = PathMorph(from: square, to: empty);
+      // t=0: full size. t=-0.2 (pre-start undershoot): area-corrected
+      // scale is sqrt(1 - t), so it must extrapolate larger than full size.
+      expect(shrinking.pathAt(0.0).getBounds().right, closeTo(10, 0.01));
+      expect(shrinking.pathAt(-0.2).getBounds().right, greaterThan(10));
+    });
+
     test('a contour missing from "to" shrinks to a point by t=1', () {
       final List<Contour> from = <Contour>[
         _squareContour(0, 0, 10, 10),
