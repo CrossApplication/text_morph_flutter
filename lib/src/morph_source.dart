@@ -19,11 +19,17 @@ import 'path_sampling.dart';
 /// text-to-text, text-to-shape, and shape-to-shape all flow through the
 /// identical alignment/[PathMorph] pipeline.
 ///
-/// This is also the extension point for future source kinds: anything that
-/// can ultimately produce contours plus a reference bounding box (e.g. one
-/// parsed from SVG path data — or, for a `dart:ui` `Path` directly, see
-/// [ShapeSource.fromPath]) can be built as another [ShapeSource] input path
-/// without touching [TextMorph] or [Morph] at all.
+/// [MorphSource] itself has exactly two implementations, [TextSource] and
+/// [ShapeSource] — it is not meant to be subclassed by library users
+/// (its only abstract member, [resolveElements], is `@internal` precisely
+/// because implementing it correctly depends on internal contract details
+/// —e.g. how `bounds`/`sourceText` need to be shaped for [MorphCache]'s
+/// per-glyph cache key to stay sound — that aren't documented from an
+/// implementer's perspective). A new *source of contours* — one parsed
+/// from SVG path data, say — is added by composition instead: give
+/// [ShapeSource] another factory constructor for it, the same way
+/// [ShapeSource.fromPath] adds a `dart:ui` `Path` as an input without
+/// touching [TextMorph] or [Morph] at all.
 abstract class MorphSource {
   /// Const constructor for subclasses.
   const MorphSource();

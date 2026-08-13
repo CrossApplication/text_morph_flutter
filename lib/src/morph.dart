@@ -192,6 +192,14 @@ class Morph extends StatefulWidget {
   /// (e.g. `double.nan`) is treated as `0` (no stagger) rather than
   /// corrupting glyph timing — this isn't validated by an assert, so
   /// passing one is silently corrected instead of throwing in debug builds.
+  ///
+  /// Interrupting a transition before it finishes (retargeting [target]
+  /// again mid-animation) restarts the new transition from a plain shape
+  /// snapshot of whatever was on screen, not from a [TextSource] — so this
+  /// stagger has no effect for that restarted transition specifically, even
+  /// when both the interrupted transition's own endpoints were text. A
+  /// caller retargeting [target] often (e.g. a live search preview) won't
+  /// see per-glyph staggering on the transitions that get interrupted.
   final double stagger;
 
   /// Detailed thresholds and timing knobs; see [MorphOptions].
@@ -218,6 +226,14 @@ class Morph extends StatefulWidget {
   /// want cache hits to span (e.g. a field on the state that owns this
   /// widget) — the same way [font] itself is parsed once and reused rather
   /// than rebuilt every frame. See [MorphCache] for sizing guidance.
+  ///
+  /// Like [stagger], this doesn't help a transition that itself got
+  /// interrupted (retargeting [target] again before the previous
+  /// transition finished): the restarted transition's own starting point is
+  /// a one-off shape snapshot, not the reusable [TextSource]/[ShapeSource]
+  /// pair the cache key is built from, so it always misses. Repeated
+  /// *uninterrupted* transitions between the same endpoints — the ticker/
+  /// suggestion-list cases above — are unaffected.
   final MorphCache? cache;
 
   /// Horizontal alignment of the whole string within this widget's box —
