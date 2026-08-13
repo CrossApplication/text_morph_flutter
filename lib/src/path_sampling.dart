@@ -93,10 +93,16 @@ List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
     // contour pair in `PathMorph`. Above the cap, the effective spacing
     // widens past the requested `sampleSpacing` instead of growing the
     // vertex count further.
-    final int steps = math.min(
-      _maxStepsPerSubPath,
-      math.max(1, (length / sampleSpacing).ceil()),
-    );
+    //
+    // `length / sampleSpacing` can itself overflow to `Infinity` even though
+    // `sampleSpacing` passed the finite/positive check above (e.g. a
+    // subnormal `sampleSpacing` against an ordinary `length`) — `.ceil()`
+    // doesn't support `Infinity`, so that has to be caught before calling it
+    // rather than folded into the `math.min` below.
+    final double rawSteps = length / sampleSpacing;
+    final int steps = rawSteps.isFinite
+        ? math.min(_maxStepsPerSubPath, math.max(1, rawSteps.ceil()))
+        : _maxStepsPerSubPath;
     final List<PathCommand> commands = <PathCommand>[];
     for (int i = 0; i <= steps; i++) {
       final double distance = math.min(i * length / steps, length);

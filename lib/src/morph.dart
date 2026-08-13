@@ -467,13 +467,20 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       widget.textAlign,
       Directionality.of(context),
     );
-    // fontSize/font affect the geometry `_morph` bakes in (positions, glyph
-    // scale) just as much as target/style/stagger/options do, but weren't
+    // fontSize affects the geometry `_morph` bakes in (positions, glyph
+    // scale) just as much as target/style/stagger/options do, but wasn't
     // originally compared here at all — so changing only the font size left
     // the displayed shape frozen at the old size until the next real
     // transition.
-    final bool metricsChanged =
-        resolvedFontSize != _morphFontSize || widget.font != oldWidget.font;
+    final bool fontSizeChanged = resolvedFontSize != _morphFontSize;
+    // `widget.font` only feeds `_metricsFor`'s ascender/descender (see
+    // there) — it plays no part in `_buildMorph`'s glyph geometry, which
+    // comes entirely from `widget.target`'s own `TextSource`/`ShapeSource`.
+    // So a font-only change still needs `_rebuildFor` to run (to resync
+    // ascender/descender against the new font) but must not force a full,
+    // geometrically-identical `_buildMorph` rebuild — see `geometryChanged`
+    // and `needsRebuild` below.
+    final bool fontChanged = widget.font != oldWidget.font;
     // `textAlign` used to be a pure paint-time concern (see
     // `_resolveAlignFraction`, still true for single-line content), but now
     // also affects multi-line geometry (inter-line alignment, baked in by
@@ -501,7 +508,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // undifferentiated "needs a rebuild" flag.
     final bool geometryChanged =
         targetChanged ||
-        metricsChanged ||
+        fontSizeChanged ||
         lineAlignChanged ||
         widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
@@ -512,7 +519,10 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         // bare cache swap with no other field changing wouldn't take effect
         // until whatever field change triggers the next rebuild.
         widget.cache != oldWidget.cache;
-    final bool needsRebuild = geometryChanged || colorChanged;
+    // `fontChanged` is folded in here, not into `geometryChanged`, so a
+    // font-only change still reaches `_rebuildFor` (to resync
+    // ascender/descender) without also tripping `_buildMorph` — see above.
+    final bool needsRebuild = geometryChanged || colorChanged || fontChanged;
 
     if (needsRebuild) {
       _rebuildFor(
@@ -558,7 +568,10 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // the `targetChanged || colorChanged || interrupting` check below, so a
     // `duration` change alongside e.g. an `options`-only rebuild while at
     // rest would otherwise not apply until whatever transition starts next.
-    _curved.curve = widget.curve;
+    // `curve` itself isn't swapped in yet here — see below — so this and
+    // every other `_curved.value` read up to that point still reflects
+    // `widget.curve`'s *old* value applied to the controller's raw progress,
+    // i.e. what was actually on screen last frame.
     _controller.duration = _resolvedDuration(context);
     final bool interrupting = _controller.isAnimating;
     final MorphSource from = interrupting
@@ -616,6 +629,13 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       interrupting: interrupting,
       t: _curved.value,
     );
+    // Only now — once every `_curved.value` read above has captured what
+    // was actually on screen under the *old* curve — swap in the new one.
+    // Doing this earlier would make those reads reflect `widget.curve`
+    // applied to the controller's old raw progress instead of the value
+    // that was actually rendered, snapping the interrupted-transition
+    // snapshot and the resynced fields to the wrong point.
+    _curved.curve = widget.curve;
     // Only (re)start the animation if there's actually a transition to
     // play — a bare option/fontSize change landing while at rest
     // (`from == to == widget.target` above) should just re-bake the

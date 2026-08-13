@@ -416,6 +416,13 @@ class TextMorph {
     // `TextSource.resolveElements`) actually depend on it — the same
     // `from`/`to` pair laid out under two different alignments isn't the
     // same [PathMorph].
+    // As in `_buildSlot`'s cache key below, the seed is only folded in when
+    // `selfWobbleDetour` is actually non-zero — `PathMorph` never draws from
+    // its seeded `Random` otherwise, so the built geometry is identical for
+    // any seed and including it here would only fragment the cache.
+    final int cacheWobbleSeed = options.selfWobbleDetour == 0
+        ? 0
+        : options.selfWobbleSeed;
     final PathMorph morph = cache == null
         ? buildMorph()
         : cache.getOrBuild((
@@ -428,7 +435,7 @@ class TextMorph {
             options.contourTimingOffset,
             options.useAreaCorrectedPop,
             options.selfWobbleDetour,
-            options.selfWobbleSeed,
+            cacheWobbleSeed,
           ), buildMorph);
     final bool crossFade = _resolveCrossFade(style, morph, options);
     return <_Slot>[
