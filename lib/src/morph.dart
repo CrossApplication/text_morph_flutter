@@ -398,13 +398,25 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     double? fromFontSize,
     required gp.TextAlign textAlign,
   }) {
+    // Interrupting a transition (see `_rebuildFor`) makes `from` an
+    // `_InterpolatedSnapshot`, which is never a `TextSource` regardless of
+    // what the interrupted transition's own endpoints were — forwarding
+    // `widget.stagger` unchanged in that case would trip
+    // `TextMorph.between`'s assert (stagger has no effect unless both sides
+    // are `TextSource`) even for an ordinary text-to-text morph, purely
+    // because of this internal snapshot mechanism, not any caller misuse.
+    // Degrading to 0 here matches what already happens downstream — stagger
+    // only reaches `_buildAlignedSlots` when both sides are `TextSource`, so
+    // this changes no rendered output, only avoids asserting on a case the
+    // assert isn't meant to catch.
+    final bool canAlignByGlyph = from is TextSource && to is TextSource;
     return TextMorph.between(
       from: from,
       to: to,
       fontSize: fontSize,
       fromFontSize: fromFontSize,
       style: widget.style,
-      stagger: widget.stagger,
+      stagger: canAlignByGlyph ? widget.stagger : 0.0,
       options: widget.options,
       cache: widget.cache,
       textAlign: textAlign,

@@ -101,6 +101,7 @@ void main() {
     double fontSize = _fontSize,
     Duration duration = const Duration(milliseconds: 400),
     Curve curve = Curves.linear,
+    double stagger = 0.0,
     MorphOptions options = const MorphOptions(),
     Color color = const Color(0xFF000000),
     Color? strokeColor,
@@ -124,6 +125,7 @@ void main() {
       fontSize: fontSize,
       duration: duration,
       curve: curve,
+      stagger: stagger,
       options: options,
       color: color,
       strokeColor: strokeColor,
@@ -462,6 +464,49 @@ void main() {
         ).pathAt(0).getBounds();
         expect(boundsAfterInterrupt == settledH, isFalse);
         expect(boundsAfterInterrupt == settledO, isFalse);
+      },
+    );
+
+    testWidgets(
+      'interrupting a staggered text-to-text transition continues smoothly '
+      "instead of hitting TextMorph.between's stagger/TextSource assert "
+      '(regression: interrupting builds `from` as an internal '
+      '`_InterpolatedSnapshot`, which is never a TextSource regardless of '
+      "the interrupted transition's own endpoints, tripping the assert for "
+      'any non-zero stagger even on an ordinary text-to-text morph)',
+      (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 1000);
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'H'),
+            duration: duration,
+            stagger: 0.3,
+          ),
+        );
+        await tester.pump();
+
+        // H -> O.
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'O'),
+            duration: duration,
+            stagger: 0.3,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400)); // mid-flight
+
+        // Interrupt with O -> W before the H -> O transition finishes.
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'W'),
+            duration: duration,
+            stagger: 0.3,
+          ),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
       },
     );
 
