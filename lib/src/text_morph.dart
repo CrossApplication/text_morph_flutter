@@ -430,16 +430,7 @@ class TextMorph {
             options.selfWobbleDetour,
             options.selfWobbleSeed,
           ), buildMorph);
-    // Exhaustive over MorphStyle so a future value fails to compile here
-    // instead of silently falling through to `shape`'s branch — see
-    // CLAUDE.md's append-only-as-breaking-change invariant for this enum.
-    // `MorphStyle.crossFade` can't reach here (handled by the early return
-    // above), so its arm is a defensive "can't happen".
-    final bool crossFade = switch (style) {
-      MorphStyle.auto => _exceedsDissimilarityThreshold(morph, options),
-      MorphStyle.shape => false,
-      MorphStyle.crossFade => true,
-    };
+    final bool crossFade = _resolveCrossFade(style, morph, options);
     return <_Slot>[
       crossFade
           ? _Slot.crossFade(wholeFrom, wholeTo, window)
@@ -453,6 +444,27 @@ class TextMorph {
             ),
     ];
   }
+
+  /// Whether a matched pair built into [morph] should render as a cross-fade
+  /// rather than a shape-morph, given [style] — shared by
+  /// [_buildWholePathSlots] and [_buildSlot]'s `_MatchOp` case so the
+  /// decision only lives in one place.
+  ///
+  /// Exhaustive over [MorphStyle] so a future value fails to compile here
+  /// instead of silently falling through to `shape`'s branch — see
+  /// CLAUDE.md's append-only-as-breaking-change invariant for this enum.
+  /// Both call sites handle [MorphStyle.crossFade] via an early return
+  /// before ever building a [PathMorph] to pass in here, so that arm is a
+  /// defensive "can't happen".
+  static bool _resolveCrossFade(
+    MorphStyle style,
+    PathMorph morph,
+    MorphOptions options,
+  ) => switch (style) {
+    MorphStyle.auto => _exceedsDissimilarityThreshold(morph, options),
+    MorphStyle.shape => false,
+    MorphStyle.crossFade => true,
+  };
 
   /// Whether [morph] is dissimilar enough for [MorphStyle.auto] to cross-fade
   /// rather than shape-morph.
@@ -888,15 +900,7 @@ class TextMorph {
           return _Slot.crossFade(f, t, window);
         }
         final PathMorph morph = morphOf(f, t);
-        // Exhaustive over MorphStyle — see the matching comment in
-        // _buildWholePathSlots for why (and why `crossFade`'s arm here is a
-        // defensive "can't happen", already handled by the early return
-        // above).
-        final bool crossFade = switch (style) {
-          MorphStyle.auto => _exceedsDissimilarityThreshold(morph, options),
-          MorphStyle.shape => false,
-          MorphStyle.crossFade => true,
-        };
+        final bool crossFade = _resolveCrossFade(style, morph, options);
         return crossFade
             ? _Slot.crossFade(f, t, window)
             : _Slot.shape(
