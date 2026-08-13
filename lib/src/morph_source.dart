@@ -419,8 +419,10 @@ class ShapeSource extends MorphSource {
     bool flipY = false,
     this.semanticLabel,
   }) : _contours = flipY
-           ? <Contour>[for (final Contour c in _bounded(contours)) c.flipY()]
-           : List<Contour>.of(_bounded(contours)),
+           ? <Contour>[
+               for (final Contour c in _bounded(contours)) _strided(c).flipY(),
+             ]
+           : <Contour>[for (final Contour c in _bounded(contours)) _strided(c)],
        // [sourceBounds] is always expressed in the same pre-flip coordinate
        // space [contours] was authored in (e.g. `path.getBounds()` in
        // [ShapeSource.fromPath], computed on the original Y-down `path`) —
@@ -483,11 +485,29 @@ class ShapeSource extends MorphSource {
   /// down, matching [contoursFromPath]'s "drop remaining sub-paths" fallback.
   static const int _maxContours = 500;
 
+  /// Hard cap on raw path commands any single contour passed to the primary
+  /// constructor carries into [resolveElements], applied (via [_strided])
+  /// before anything else touches it.
+  ///
+  /// [_maxContours] above only bounds contour *count* — it doesn't bound how
+  /// many commands any *one* of those contours holds, so a caller with, say,
+  /// 500 contours each built from millions of commands (e.g. a hand-rolled
+  /// SVG path data parser) would otherwise still make [resolveElements]'s
+  /// [_boundsOf]/[_fitted] passes — both unconditional, per-command scans —
+  /// scale with that count, on every call (i.e. every rebuild that
+  /// constructs a new `TextMorph`, not just once). Matches [PathMorph]'s own
+  /// `_maxRawCommandsBeforeConversion` cap value, so a contour ends up
+  /// bounded the same amount whichever pipeline it reaches first.
+  static const int _maxRawCommandsPerContour = 16000;
+
   static Iterable<Contour> _bounded(List<Contour> contours) {
     return contours.length > _maxContours
         ? contours.take(_maxContours)
         : contours;
   }
+
+  static Contour _strided(Contour contour) =>
+      stridedContour(contour, _maxRawCommandsPerContour);
 
   static ui.Rect? _flippedY(ui.Rect? rect) {
     if (rect == null) return null;

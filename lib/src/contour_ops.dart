@@ -480,6 +480,43 @@ CubicContour wobbledContourAround(
   ]);
 }
 
+/// Returns [contour] unchanged if it has at most [maxCommands] raw
+/// [PathCommand]s; otherwise returns a cheap, strided subsample built by
+/// indexing directly into `contour.commands` (an O(1)-indexable [List]) at
+/// fixed intervals — touching only the picked commands, not every command in
+/// between — so this stays proportional to [maxCommands] regardless of how
+/// much larger the original command count is.
+///
+/// Unlike [decimateToMaxSegments] (which works on an already
+/// cubic-normalized [CubicContour] and picks the most salient vertex per
+/// window), this operates directly on raw commands *before* any cubic
+/// conversion — for a contour with a pathologically large command count,
+/// converting it to a [CubicContour] first (a full pass over every command
+/// via [cubicContourFromContour]) would itself be the unbounded cost this
+/// exists to avoid paying. Used by both [PathMorph] (ahead of its own
+/// cubic-conversion pass) and [ShapeSource] (ahead of its own bounds/fit
+/// passes), so a contour arriving via either path ends up bounded before
+/// anything walks its full command list.
+Contour stridedContour(Contour contour, int maxCommands) {
+  final List<PathCommand> commands = contour.commands;
+  if (commands.length <= maxCommands) return contour;
+  final int stride = (commands.length / maxCommands).ceil();
+  final List<PathCommand> picked = <PathCommand>[commands.first];
+  for (int i = stride; i < commands.length; i += stride) {
+    final PathCommand cmd = commands[i];
+    if (cmd is ClosePath) continue;
+    picked.add(cmd);
+  }
+  picked.add(ClosePath());
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(picked);
+  return Contour(
+    commands: picked,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
 /// Reduces [contour] to at most [maxSegments] segments by keeping every
 /// `ceil(originalCount / maxSegments)`-th on-curve vertex and connecting the
 /// kept vertices with straight segments — discarding curve bulge along the

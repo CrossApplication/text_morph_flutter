@@ -651,6 +651,38 @@ void main() {
       );
       expect(morph.pathAt(0.5).getBounds().isEmpty, isFalse);
     });
+
+    test('a single contour with a pathological command count is strided '
+        'down before resolveElements ever walks it in full (regression: '
+        'only contour *count* was capped before, so one contour built from '
+        'millions of commands still made _boundsOf/_fitted scan all of '
+        'them, unbounded, on every resolveElements call)', () {
+      const int hugeCommandCount = 200000;
+      final List<PathCommand> commands = <PathCommand>[MoveTo(0, 0)];
+      for (int i = 1; i <= hugeCommandCount; i++) {
+        commands.add(LineTo((i % 100).toDouble(), ((i * 7) % 100).toDouble()));
+      }
+      commands.add(ClosePath());
+      final ({WindingDirection winding, double signedArea}) w =
+          computeWindingResult(commands);
+      final Contour huge = Contour(
+        commands: commands,
+        winding: w.winding,
+        signedArea: w.signedArea,
+      );
+
+      final ShapeSource shape = ShapeSource(<Contour>[huge]);
+      final List<GlyphPathResult> elements = shape.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+
+      expect(elements, hasLength(1));
+      final int resolvedCommandCount =
+          elements.single.contours.single.commands.length;
+      expect(resolvedCommandCount, lessThan(hugeCommandCount));
+      expect(resolvedCommandCount, lessThan(20000));
+    });
   });
 }
 

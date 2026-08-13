@@ -300,26 +300,8 @@ class PathMorph {
   /// touching only the picked commands, not every command in between — so
   /// this stays proportional to [_maxRawCommandsBeforeConversion] regardless
   /// of how much larger the original command count is.
-  static Contour _preStridedIfOversized(Contour contour) {
-    final List<PathCommand> commands = contour.commands;
-    if (commands.length <= _maxRawCommandsBeforeConversion) return contour;
-    final int stride = (commands.length / _maxRawCommandsBeforeConversion)
-        .ceil();
-    final List<PathCommand> picked = <PathCommand>[commands.first];
-    for (int i = stride; i < commands.length; i += stride) {
-      final PathCommand cmd = commands[i];
-      if (cmd is ClosePath) continue;
-      picked.add(cmd);
-    }
-    picked.add(ClosePath());
-    final ({WindingDirection winding, double signedArea}) w =
-        computeWindingResult(picked);
-    return Contour(
-      commands: picked,
-      winding: w.winding,
-      signedArea: w.signedArea,
-    );
-  }
+  static Contour _preStridedIfOversized(Contour contour) =>
+      stridedContour(contour, _maxRawCommandsBeforeConversion);
 
   // Structural precondition of `cubicContourFromContour` — see
   // `_boundedContour`'s use of this to avoid triggering its `ArgumentError`.
