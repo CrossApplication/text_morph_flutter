@@ -76,8 +76,16 @@ jobs:
         run: flutter pub outdated
         continue-on-error: true
 
+      # `--timeout` sets the *default* per-test ceiling; it doesn't override
+      # the handful of tests that already declare their own explicit
+      # `Timeout` (e.g. path_morph_test.dart's large-contour-count
+      # regressions, deliberately bounded tighter than this). Without an
+      # explicit default, an ordinary test that hangs on a pathological
+      # input (this package's own documented threat model — see
+      # SECURITY.md) would otherwise only be caught by the job's 15-minute
+      # ceiling, burning the whole budget instead of failing fast.
       - name: Run tests with coverage
-        run: flutter test --coverage
+        run: flutter test --coverage --timeout=60s
 
       - name: Delete old coverage comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
