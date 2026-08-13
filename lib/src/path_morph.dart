@@ -731,34 +731,19 @@ class PathMorph {
     return result;
   }
 
+  // When `offset == 0` both groups' windows are exactly [0, 1], so this
+  // reduces to always preserving overshoot, matching the pre-existing
+  // `offset == 0` behavior exactly. Delegates the actual window-mapping
+  // rule (including non-finite `t` handling) to [windowedT], shared with
+  // `TextMorph._Slot.windowed`'s identical need for per-glyph stagger
+  // windows — see [_cachedContourAt] for why losing that rule silently
+  // would be wrong.
   static double _windowedT(double t, _PairGroup group, double offset) {
     final double d = offset.clamp(-0.99, 0.99);
     final (double begin, double end) = group == _PairGroup.hole
         ? (math.max(0.0, d), 1.0 + math.min(0.0, d))
         : (math.max(0.0, -d), 1.0 + math.min(0.0, -d));
-    if (end <= begin) return t < begin ? 0.0 : 1.0;
-    final double raw = (t - begin) / (end - begin);
-    // An overshoot curve (e.g. Curves.elasticOut) can drive the whole
-    // morph's `t` outside [0, 1]. Only a group whose own window actually
-    // reaches that edge of the whole-morph timeline — end == 1 for an
-    // overshoot past 1, begin == 0 for an undershoot below 0 — should keep
-    // extrapolating past its own endpoint; a group whose window already
-    // closed before that edge has genuinely settled and must still pin at
-    // 0/1, not re-open. When `offset == 0` both groups' windows are exactly
-    // [0, 1], so this reduces to always preserving overshoot, matching the
-    // pre-existing `offset == 0` behavior exactly. Mirrors
-    // `TextMorph._Slot.windowed`'s identical rule for per-glyph stagger
-    // windows — see [_cachedContourAt] for why losing this silently would
-    // be wrong.
-    //
-    // `t.isFinite` additionally guards this from an actual +/-Infinity `t`
-    // (not a finite overshoot): `t > 1.0`/`t < 0.0` are true for Infinity
-    // too, but `raw` would then be Infinity itself, returned unclamped —
-    // requiring finiteness routes that case to the plain clamp below
-    // instead, which resolves Infinity to 1.0/0.0 correctly.
-    if (t.isFinite && t > 1.0 && end == 1.0) return raw;
-    if (t.isFinite && t < 0.0 && begin == 0.0) return raw;
-    return raw.clamp(0.0, 1.0);
+    return windowedT(t, begin, end);
   }
 
   /// The contour [_contourAt] computes for [pair] at [effectiveT], cached

@@ -735,6 +735,59 @@ void main() {
       }
     });
 
+    test('pathAt/frameAt settle t=-Infinity to the same position as t=0.0, '
+        'the "from" endpoint both actually resolve to (regression: '
+        'centerOffset\'s non-finite fallback unconditionally used the '
+        '"to" endpoint\'s width, while the per-slot shape/x geometry — '
+        'via `_Slot.windowed`\'s own clamp — resolves -Infinity to "from" '
+        'instead; pairing a "from" shape with a "to"-computed offset '
+        'rendered it shifted by the wrong amount)', () {
+      final TextMorph shapeMorph = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+      expect(
+        shapeMorph.pathAt(double.negativeInfinity).getBounds(),
+        equals(shapeMorph.pathAt(0.0).getBounds()),
+      );
+
+      final TextMorph crossFadeMorph = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+      );
+      final MorphFrame negInfFrame = crossFadeMorph.frameAt(
+        double.negativeInfinity,
+      );
+      final MorphFrame zeroFrame = crossFadeMorph.frameAt(0.0);
+      expect(
+        negInfFrame.shapePath.getBounds(),
+        equals(zeroFrame.shapePath.getBounds()),
+      );
+      expect(negInfFrame.crossFades.length, zeroFrame.crossFades.length);
+      for (int i = 0; i < negInfFrame.crossFades.length; i++) {
+        expect(
+          negInfFrame.crossFades[i].fromPath.getBounds(),
+          equals(zeroFrame.crossFades[i].fromPath.getBounds()),
+          reason: 'crossFade[$i].fromPath',
+        );
+        expect(
+          negInfFrame.crossFades[i].toPath.getBounds(),
+          equals(zeroFrame.crossFades[i].toPath.getBounds()),
+          reason: 'crossFade[$i].toPath',
+        );
+        expect(
+          negInfFrame.crossFades[i].alpha,
+          zeroFrame.crossFades[i].alpha,
+          reason: 'crossFade[$i].alpha',
+        );
+      }
+    });
+
     test('GlyphAlignment.wholePath reproduces the exact from/to extents at '
         't=0 and t=1, same as per-glyph alignment', () {
       final TextMorph wholePath = TextMorph(

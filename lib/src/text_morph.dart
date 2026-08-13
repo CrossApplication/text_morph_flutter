@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/animation.dart' show Curve;
 import 'package:glyph_path/glyph_path.dart';
 
+import 'contour_ops.dart' show windowedT;
 import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
@@ -584,14 +585,16 @@ class TextMorph {
   /// can't express a per-glyph alpha blend. Use [frameAt] for a
   /// cross-fade-aware result.
   ui.Path pathAt(double t) {
-    // `_Slot.windowed` tolerates a non-finite `t` (it settles at the "to"
-    // endpoint), but `centerOffset` is computed straight from `t` with no
-    // such guard — a non-finite value here would reach `Path.shift`'s
-    // `Offset` below and crash (`pathAt`/`frameAt` are public entry points a
-    // caller with their own CustomPainter can drive directly). Falls back
-    // to the same "to" endpoint `windowed` settles at, so a non-finite `t`
-    // doesn't leave this shifted independently of the per-slot geometry.
-    final double safeT = t.isFinite ? t : 1.0;
+    // `centerOffset` is computed from `t` too, so it needs the exact same
+    // settling rule `_Slot.windowed` applies to per-slot geometry for a
+    // non-finite `t` (`pathAt`/`frameAt` are public entry points a caller
+    // with their own CustomPainter can drive directly — an uncontrolled
+    // `t` here would otherwise reach `Path.shift`'s `Offset` below and
+    // crash). Reusing [windowedT] directly (rather than re-deriving just
+    // its non-finite fallback) also keeps this exactly in sync with that
+    // rule for ordinary finite/overshoot `t`, where it's a no-op:
+    // `windowedT(t, 0.0, 1.0)` reduces to `t` unchanged.
+    final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
     ui.Path? local = _localShapeUnionAt(t);
     final List<ui.Rect> placedBounds = <ui.Rect>[
@@ -777,7 +780,7 @@ class TextMorph {
     // See pathAt's identical guard: centerOffset feeds both shapePath's
     // Offset.shift below and each cross-fade glyph's transform via `x`, so a
     // non-finite `t` needs pinning here too, not just for slot geometry.
-    final double safeT = t.isFinite ? t : 1.0;
+    final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
     final ui.Path? local = _localShapeUnionAt(t);
     final ui.Path shapePath = local == null
@@ -1325,27 +1328,10 @@ class _Slot {
   final double windowBegin;
   final double windowEnd;
 
-  double windowed(double t) {
-    if (windowEnd <= windowBegin) return t < windowBegin ? 0.0 : 1.0;
-    final double raw = (t - windowBegin) / (windowEnd - windowBegin);
-    // An overshoot curve (e.g. Curves.elasticOut) can drive the
-    // whole-string `t` outside [0, 1]. Only a slot whose own stagger
-    // window actually reaches that edge of the whole-string timeline —
-    // windowEnd == 1 for an overshoot past 1, windowBegin == 0 for an
-    // undershoot below 0 — should keep extrapolating past its own
-    // endpoint; a slot whose window already closed before that edge has
-    // genuinely finished and must still settle at 0/1, not re-open.
-    //
-    // `t.isFinite` additionally guards this from an actual +/-Infinity `t`
-    // (not a finite overshoot): `t > 1.0`/`t < 0.0` are true for Infinity
-    // too, but `raw` would then be Infinity itself, returned unclamped —
-    // requiring finiteness routes that case to the plain clamp below
-    // instead, which resolves Infinity to 1.0/0.0 correctly (ordinary
-    // comparison, not the NaN case raw.clamp also has to handle).
-    if (t.isFinite && t > 1.0 && windowEnd == 1.0) return raw;
-    if (t.isFinite && t < 0.0 && windowBegin == 0.0) return raw;
-    return raw.clamp(0.0, 1.0);
-  }
+  // Delegates to [windowedT] (shared with `PathMorph._windowedT`'s
+  // identical need for hole/solid timing-offset windows) for the actual
+  // window-mapping rule, including non-finite `t` handling — see there.
+  double windowed(double t) => windowedT(t, windowBegin, windowEnd);
 
   // Lazily-built, mutable caches for [localPathAt] — see there. Always
   // `null` until this slot first settles at that respective end, and never

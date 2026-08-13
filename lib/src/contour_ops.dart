@@ -489,6 +489,31 @@ CubicContour wobbledContourAround(
   ]);
 }
 
+/// Maps a whole-timeline `t` into a `[begin, end]` sub-window's own local
+/// `[0, 1]` progress — the shared rule behind both `TextMorph._Slot`'s
+/// per-glyph stagger windows and `PathMorph`'s hole/solid
+/// `contourTimingOffset` windows: only a window whose own edge coincides
+/// with the *whole* timeline's edge (`begin == 0.0` / `end == 1.0`) keeps
+/// extrapolating past its own endpoint when an overshoot curve (e.g.
+/// `Curves.elasticOut`) drives `t` outside `[0, 1]`; a window that has
+/// already closed before that edge has genuinely settled and must still pin
+/// at `0.0`/`1.0`, not re-open. A degenerate window (`end <= begin`)
+/// resolves to whichever endpoint `t` is on the near side of.
+///
+/// Non-finite `t` never extrapolates (checked via `t.isFinite`, since an
+/// actual +/-Infinity would otherwise make `raw` itself infinite and
+/// returned unclamped): `t.clamp(0.0, 1.0)`'s ordinary comparisons resolve
+/// `+Infinity` to `1.0` and `-Infinity` to `0.0`, and — because Dart's
+/// `compareTo` total order treats NaN as greatest — `NaN` also resolves to
+/// `1.0`.
+double windowedT(double t, double begin, double end) {
+  if (end <= begin) return t < begin ? 0.0 : 1.0;
+  final double raw = (t - begin) / (end - begin);
+  if (t.isFinite && t > 1.0 && end == 1.0) return raw;
+  if (t.isFinite && t < 0.0 && begin == 0.0) return raw;
+  return raw.clamp(0.0, 1.0);
+}
+
 /// Returns [contour] unchanged if it has at most [maxCommands] raw
 /// [PathCommand]s; otherwise returns a cheap, strided subsample built by
 /// indexing directly into `contour.commands` (an O(1)-indexable [List]) at
@@ -507,6 +532,7 @@ CubicContour wobbledContourAround(
 /// passes), so a contour arriving via either path ends up bounded before
 /// anything walks its full command list.
 Contour stridedContour(Contour contour, int maxCommands) {
+  assert(maxCommands > 0, 'maxCommands must be positive, got $maxCommands');
   final List<PathCommand> commands = contour.commands;
   if (commands.length <= maxCommands) return contour;
   final int stride = (commands.length / maxCommands).ceil();

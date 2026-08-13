@@ -1146,6 +1146,21 @@ void main() {
         expect(bounds.right.isFinite, isTrue, reason: 't=$t right');
         expect(bounds.bottom.isFinite, isTrue, reason: 't=$t bottom');
       }
+
+      // NaN and +Infinity settle at the "to" endpoint, -Infinity at "from"
+      // — see [windowedT] — so only these exact comparisons apply.
+      expect(
+        morph.pathAt(double.negativeInfinity).getBounds(),
+        equals(morph.pathAt(0.0).getBounds()),
+      );
+      expect(
+        morph.pathAt(double.infinity).getBounds(),
+        equals(morph.pathAt(1.0).getBounds()),
+      );
+      expect(
+        morph.pathAt(double.nan).getBounds(),
+        equals(morph.pathAt(1.0).getBounds()),
+      );
     });
 
     group('large contour counts', () {
