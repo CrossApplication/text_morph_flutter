@@ -326,12 +326,28 @@ class TextMorph {
     double toFontSize,
     MorphCache? cache,
   ) {
-    final List<_AlignOp> ops =
-        options.alignment == GlyphAlignment.byIndex ||
-            fromGlyphs.length > _maxDiffAlignmentGlyphs ||
-            toGlyphs.length > _maxDiffAlignmentGlyphs
-        ? _byIndexAlignment(fromGlyphs.length, toGlyphs.length)
-        : _diffAlignment(fromGlyphs, toGlyphs);
+    // Exhaustive over GlyphAlignment (not just an if/else on `byIndex`) so a
+    // future value added to the enum fails to compile here instead of
+    // silently falling through to `diff`'s branch — see CLAUDE.md's
+    // append-only-as-breaking-change invariant for this enum.
+    // `GlyphAlignment.wholePath` can't actually reach this function (the
+    // caller filters it out before calling `_buildAlignedSlots` at all —
+    // see `TextMorph.between`), so its arm is a defensive "can't happen".
+    final List<_AlignOp> ops = switch (options.alignment) {
+      GlyphAlignment.byIndex => _byIndexAlignment(
+        fromGlyphs.length,
+        toGlyphs.length,
+      ),
+      GlyphAlignment.diff =>
+        fromGlyphs.length > _maxDiffAlignmentGlyphs ||
+                toGlyphs.length > _maxDiffAlignmentGlyphs
+            ? _byIndexAlignment(fromGlyphs.length, toGlyphs.length)
+            : _diffAlignment(fromGlyphs, toGlyphs),
+      GlyphAlignment.wholePath => throw StateError(
+        'GlyphAlignment.wholePath should never reach _buildAlignedSlots — '
+        'TextMorph.between filters it out before calling this.',
+      ),
+    };
 
     final int slotCount = ops.length;
     return <_Slot>[
@@ -414,9 +430,16 @@ class TextMorph {
             options.selfWobbleDetour,
             options.selfWobbleSeed,
           ), buildMorph);
-    final bool crossFade =
-        style == MorphStyle.auto &&
-        _exceedsDissimilarityThreshold(morph, options);
+    // Exhaustive over MorphStyle so a future value fails to compile here
+    // instead of silently falling through to `shape`'s branch — see
+    // CLAUDE.md's append-only-as-breaking-change invariant for this enum.
+    // `MorphStyle.crossFade` can't reach here (handled by the early return
+    // above), so its arm is a defensive "can't happen".
+    final bool crossFade = switch (style) {
+      MorphStyle.auto => _exceedsDissimilarityThreshold(morph, options),
+      MorphStyle.shape => false,
+      MorphStyle.crossFade => true,
+    };
     return <_Slot>[
       crossFade
           ? _Slot.crossFade(wholeFrom, wholeTo, window)
@@ -856,9 +879,15 @@ class TextMorph {
           return _Slot.crossFade(f, t, window);
         }
         final PathMorph morph = morphOf(f, t);
-        final bool crossFade =
-            style == MorphStyle.auto &&
-            _exceedsDissimilarityThreshold(morph, options);
+        // Exhaustive over MorphStyle — see the matching comment in
+        // _buildWholePathSlots for why (and why `crossFade`'s arm here is a
+        // defensive "can't happen", already handled by the early return
+        // above).
+        final bool crossFade = switch (style) {
+          MorphStyle.auto => _exceedsDissimilarityThreshold(morph, options),
+          MorphStyle.shape => false,
+          MorphStyle.crossFade => true,
+        };
         return crossFade
             ? _Slot.crossFade(f, t, window)
             : _Slot.shape(
@@ -877,30 +906,34 @@ class TextMorph {
         // they always shape-morph (grow/shrink from a point) unless the
         // caller explicitly asked for a whole-text cross-fade, in which
         // case that degenerates into a plain fade-out — still correct.
-        return style == MorphStyle.crossFade
-            ? _Slot.crossFade(f, empty, window)
-            : _Slot.shape(
-                morphOf(f, empty),
-                f.positionX,
-                f.positionX,
-                f.advanceWidth,
-                empty.advanceWidth,
-                window,
-              );
+        // Exhaustive over MorphStyle — see _buildWholePathSlots.
+        return switch (style) {
+          MorphStyle.crossFade => _Slot.crossFade(f, empty, window),
+          MorphStyle.shape || MorphStyle.auto => _Slot.shape(
+            morphOf(f, empty),
+            f.positionX,
+            f.positionX,
+            f.advanceWidth,
+            empty.advanceWidth,
+            window,
+          ),
+        };
 
       case _InsertOp(:final int toIndex):
         final GlyphPathResult t = toGlyphs[toIndex];
         final GlyphPathResult empty = _emptyGlyphAt(t.positionX);
-        return style == MorphStyle.crossFade
-            ? _Slot.crossFade(empty, t, window)
-            : _Slot.shape(
-                morphOf(empty, t),
-                t.positionX,
-                t.positionX,
-                empty.advanceWidth,
-                t.advanceWidth,
-                window,
-              );
+        // Exhaustive over MorphStyle — see _buildWholePathSlots.
+        return switch (style) {
+          MorphStyle.crossFade => _Slot.crossFade(empty, t, window),
+          MorphStyle.shape || MorphStyle.auto => _Slot.shape(
+            morphOf(empty, t),
+            t.positionX,
+            t.positionX,
+            empty.advanceWidth,
+            t.advanceWidth,
+            window,
+          ),
+        };
     }
   }
 
