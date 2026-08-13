@@ -67,6 +67,17 @@ Offset lerpOffset(Offset a, Offset b, double t) {
   return Offset(a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t);
 }
 
+/// Builds a cubic segment tracing a straight line from [start] to [end],
+/// with control points at 1/3 and 2/3 along the line rather than at
+/// [start]/[end] themselves — see [cubicContourFromContour]'s [LineTo] case
+/// for why a genuinely linear (not smoothstep-shaped) parametrization
+/// matters for downstream arbitrary-fraction splitters.
+CubicSegment _linearCubicSegment(Offset start, Offset end) {
+  final Offset third = start + (end - start) / 3;
+  final Offset twoThirds = start + (end - start) * (2 / 3);
+  return CubicSegment(third, twoThirds, end);
+}
+
 /// Converts a font-parsed [Contour] into a [CubicContour], elevating
 /// [LineTo] and [QuadTo] segments to cubics and materializing the implicit
 /// closing edge as a real trailing segment.
@@ -96,9 +107,7 @@ CubicContour cubicContourFromContour(Contour contour) {
         // used for wobble densification and post-alignment resync) do:
         // splitting a smoothstep-parametrized line at a 1/k fraction clusters
         // the new points near the endpoints instead of spacing them evenly.
-        final Offset third = current + (end - current) / 3;
-        final Offset twoThirds = current + (end - current) * (2 / 3);
-        segments.add(CubicSegment(third, twoThirds, end));
+        segments.add(_linearCubicSegment(current, end));
         current = end;
       case QuadTo(
         :final double controlX,
@@ -554,10 +563,16 @@ CubicContour decimateToMaxSegments(CubicContour contour, int maxSegments) {
       ),
   ];
   final Offset start = kept.first;
+  // Straight edges between kept vertices, built the same way as
+  // `cubicContourFromContour`'s `LineTo` case — not with control points
+  // collapsed onto the segment's own start/end — so a decimated contour
+  // that later goes through `_densifyForWobble`'s arbitrary-fraction splits
+  // gets evenly-spaced wobble points instead of ones clustered toward each
+  // kept vertex.
   final List<CubicSegment> segments = <CubicSegment>[
     for (int i = 1; i < kept.length; i++)
-      CubicSegment(kept[i - 1], kept[i], kept[i]),
-    CubicSegment(kept.last, start, start),
+      _linearCubicSegment(kept[i - 1], kept[i]),
+    _linearCubicSegment(kept.last, start),
   ];
   return CubicContour(start, segments);
 }

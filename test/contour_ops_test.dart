@@ -231,6 +231,23 @@ void main() {
       expect(decimated.vertices.toSet().length, greaterThan(1));
     });
 
+    test('builds straight edges with linear, not smoothstep, control '
+        'points (regression: control points were collapsed onto each '
+        "segment's own start/end, matching the parametrization the "
+        '1/3-2/3 convention — see cubicContourFromContour\'s LineTo case — '
+        'exists to avoid)', () {
+      final CubicContour polygon = manySidedPolygon(5000);
+      final CubicContour decimated = decimateToMaxSegments(polygon, 200);
+      Offset start = decimated.start;
+      for (final CubicSegment segment in decimated.segments) {
+        final Offset expectedC1 = start + (segment.end - start) / 3;
+        final Offset expectedC2 = start + (segment.end - start) * (2 / 3);
+        expect((segment.c1 - expectedC1).distance, lessThan(1e-9));
+        expect((segment.c2 - expectedC2).distance, lessThan(1e-9));
+        start = segment.end;
+      }
+    });
+
     test('a contour just one vertex over the cap keeps nearly all of them, '
         'instead of a fixed integer stride nearly halving the count '
         '(regression: ceil(2001/2000)=2 used to keep only ~1001 vertices)', () {
