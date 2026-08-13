@@ -43,6 +43,71 @@ void main() {
     });
   });
 
+  group('constructor asserts', () {
+    test('contourTimingOffset outside [-1, 1] throws', () {
+      expect(
+        () => MorphOptions(contourTimingOffset: 1.1),
+        throwsAssertionError,
+      );
+      expect(
+        () => MorphOptions(contourTimingOffset: -1.1),
+        throwsAssertionError,
+      );
+    });
+
+    test('holeAreaRatioThreshold outside [0, 1] throws', () {
+      expect(
+        () => MorphOptions(holeAreaRatioThreshold: 1.1),
+        throwsAssertionError,
+      );
+      expect(
+        () => MorphOptions(holeAreaRatioThreshold: -0.1),
+        throwsAssertionError,
+      );
+    });
+
+    test('dissimilarityThreshold outside [0, 1] throws', () {
+      expect(
+        () => MorphOptions(dissimilarityThreshold: 1.1),
+        throwsAssertionError,
+      );
+      expect(
+        () => MorphOptions(dissimilarityThreshold: -0.1),
+        throwsAssertionError,
+      );
+    });
+
+    test(
+      'matchedShapeDissimilarityThreshold outside [0, 1] throws when set',
+      () {
+        expect(
+          () => MorphOptions(matchedShapeDissimilarityThreshold: 1.1),
+          throwsAssertionError,
+        );
+        expect(
+          () => MorphOptions(matchedShapeDissimilarityThreshold: -0.1),
+          throwsAssertionError,
+        );
+      },
+    );
+
+    test('lengthMismatchFallback <= 0 throws when set', () {
+      expect(
+        () => MorphOptions(lengthMismatchFallback: 0),
+        throwsAssertionError,
+      );
+      expect(
+        () => MorphOptions(lengthMismatchFallback: -1),
+        throwsAssertionError,
+      );
+    });
+
+    test('selfWobbleDetour outside [0, 1] throws', () {
+      expect(() => MorphOptions(selfWobbleDetour: 1.1), throwsAssertionError);
+      expect(() => MorphOptions(selfWobbleDetour: -0.1), throwsAssertionError);
+    });
+  });
+
   group('exported enum growth', () {
     test('MorphStyle/GlyphAlignment gain a new value only as a deliberate, '
         'discussed breaking (major-version) change — see their doc comments '
