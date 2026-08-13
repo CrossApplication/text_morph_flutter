@@ -1476,7 +1476,23 @@ class PathMorph {
       maxX = math.max(maxX, v.dx);
       maxY = math.max(maxY, v.dy);
     }
-    if (maxX <= minX || maxY <= minY) return 0.0;
+    if (maxX <= minX || maxY <= minY) {
+      // The combined bounding box only collapses to a point/line when both
+      // normalized shapes are themselves degenerate along the same axis
+      // (e.g. every vertex coincides, or both are exact line segments) —
+      // the IoU grid below can't tell shape from shape in that case, since
+      // every sample point would land on the same degenerate line
+      // regardless of which shape it's testing. Falling back to `0.0`
+      // unconditionally would report two different degenerate shapes as a
+      // perfect match; use direct per-vertex distance instead (vertex
+      // counts are already equal — see `alignContourPair`).
+      double sumSquaredDistance = 0.0;
+      for (int i = 0; i < normalizedA.length; i++) {
+        sumSquaredDistance += (normalizedA[i] - normalizedB[i]).distanceSquared;
+      }
+      final double rms = math.sqrt(sumSquaredDistance / normalizedA.length);
+      return rms.clamp(0.0, 1.0);
+    }
 
     int intersection = 0;
     int union = 0;

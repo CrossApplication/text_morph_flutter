@@ -426,6 +426,17 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // this changes no rendered output, only avoids asserting on a case the
     // assert isn't meant to catch.
     final bool canAlignByGlyph = TextMorph.canAlignByGlyph(from, to);
+    // `from` is a fresh `_InterpolatedSnapshot` on every interruption, with
+    // no `==`/`hashCode` override (compared by identity) — so a cache entry
+    // keyed on it (see `TextMorph.between`'s whole-path cache key, which
+    // embeds `from`/`to` directly) can never be looked up again. Passing
+    // `widget.cache` through anyway would still insert that doomed entry,
+    // evicting a genuinely reusable one and pinning `from`'s underlying
+    // `TextMorph` — including its own cached settled `Path`s — in memory
+    // until the LRU reclaims it. That's exactly the "frequent retargeting"
+    // workload `MorphCache` exists to help with, so skip the cache entirely
+    // for this one case rather than let it thrash.
+    final bool interruptedTransition = from is _InterpolatedSnapshot;
     return TextMorph.between(
       from: from,
       to: to,
@@ -434,7 +445,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       style: widget.style,
       stagger: canAlignByGlyph ? widget.stagger : 0.0,
       options: widget.options,
-      cache: widget.cache,
+      cache: interruptedTransition ? null : widget.cache,
       textAlign: textAlign,
     );
   }
@@ -545,8 +556,17 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // transition), `from` would be `_displayedTarget`, which equals
     // `widget.target` whenever `targetChanged` is false, so checking
     // `widget.target`'s own type is equivalent to checking both sides.
+    // `GlyphAlignment.wholePath` is excluded too: `TextMorph.between` never
+    // reads `stagger` for it (per-glyph slots don't exist), so a stagger-only
+    // change there would otherwise force a full, expensive `_morph` rebuild
+    // for zero visual difference. (The glyph-count-ceiling downgrade to
+    // `wholePath` — see `_maxAlignedGlyphSlots` — isn't checked here, since
+    // that would need the same expensive glyph count this flag exists to
+    // avoid computing; that rarer case still costs one avoidable rebuild.)
     final bool staggerAffectsGeometry =
-        !_controller.isAnimating && widget.target is TextSource;
+        !_controller.isAnimating &&
+        widget.target is TextSource &&
+        widget.options.alignment != GlyphAlignment.wholePath;
     // Everything here except `colorChanged` affects the geometry `_morph`
     // bakes in; `colorChanged` alone (see `_rebuildFor`) doesn't need a new
     // `_morph` — `_MorphPainter` reads color/stroke fields independently at

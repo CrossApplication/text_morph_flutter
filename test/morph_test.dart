@@ -392,6 +392,119 @@ void main() {
     );
 
     testWidgets(
+      'interrupting a transition does not pollute MorphCache with a doomed, '
+      'identity-keyed entry that can never be reused (regression: `from` '
+      'becomes a fresh internal snapshot on every interruption, with no '
+      '`==`/`hashCode` override of its own, so caching it wasted a cache '
+      "slot — and pinned the interrupted transition's own geometry in "
+      'memory — for an entry that could never be looked up again)',
+      (WidgetTester tester) async {
+        final MorphCache cache = MorphCache(maxSize: 100);
+        const Duration duration = Duration(milliseconds: 1000);
+        // `wholePath` makes every transition here (interrupted or not) go
+        // through the whole-path cache key, which embeds `from`/`to`
+        // directly — the exact code path the interrupted-transition
+        // pollution comes from.
+        const MorphOptions wholePathOptions = MorphOptions(
+          alignment: GlyphAlignment.wholePath,
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'A'),
+            options: wholePathOptions,
+            cache: cache,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        // A -> B: an ordinary, non-interrupted transition between two
+        // stable TextSources. This is expected to populate the cache.
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'B'),
+            options: wholePathOptions,
+            cache: cache,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400)); // mid-flight
+
+        final int sizeAfterOrdinaryTransition = cache.size;
+        expect(sizeAfterOrdinaryTransition, greaterThan(0));
+
+        // Interrupt B -> C before it finishes.
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'C'),
+            options: wholePathOptions,
+            cache: cache,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400)); // mid-flight
+
+        // Interrupt again with D before C finishes, for good measure.
+        await tester.pumpWidget(
+          buildApp(
+            target: TextSource(font: font, text: 'D'),
+            options: wholePathOptions,
+            cache: cache,
+            duration: duration,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          cache.size,
+          sizeAfterOrdinaryTransition,
+          reason:
+              'interrupting a transition must not grow the cache — its '
+              '`from` can never be looked up again, so caching it only '
+              'wastes a slot',
+        );
+      },
+    );
+
+    testWidgets(
+      'a stagger-only change under GlyphAlignment.wholePath does not force '
+      'a full TextMorph rebuild (regression: `stagger` never reaches '
+      '`_buildWholePathSlots`, so a stagger-only change there was pure '
+      'wasted rebuild cost for zero visual difference)',
+      (WidgetTester tester) async {
+        const MorphOptions wholePathOptions = MorphOptions(
+          alignment: GlyphAlignment.wholePath,
+        );
+        final TextSource target = TextSource(font: font, text: 'AB');
+
+        await tester.pumpWidget(
+          buildApp(target: target, options: wholePathOptions, stagger: 0.0),
+        );
+        await tester.pump();
+        final TextMorph before = currentFrame(tester).morph;
+
+        // Same target, same options, only `stagger` changes — and it has
+        // no effect on geometry under `wholePath`.
+        await tester.pumpWidget(
+          buildApp(target: target, options: wholePathOptions, stagger: 0.5),
+        );
+        await tester.pump();
+        final TextMorph after = currentFrame(tester).morph;
+
+        expect(
+          identical(before, after),
+          isTrue,
+          reason:
+              'a stagger-only change should be a no-op under wholePath — '
+              'no new TextMorph should have been built',
+        );
+      },
+    );
+
+    testWidgets(
       'retargeting mid-animation continues from the actual on-screen shape '
       'instead of snapping to the previous target (regression)',
       (WidgetTester tester) async {

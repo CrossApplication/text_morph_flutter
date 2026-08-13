@@ -37,6 +37,28 @@ void main() {
         Offset(0, 10),
       ]);
     });
+
+    test(
+      'the implicit closing edge uses the same genuinely-linear 1/3-2/3 '
+      'control-point convention as an explicit LineTo (regression: it used '
+      'to use control points at the segment\'s own endpoints — '
+      'C1=start-of-edge, C2=end-of-edge — which traces the same straight '
+      'line but via a smoothstep-shaped parametrization that arbitrary-'
+      'fraction splitters like subdivideBothToCount space unevenly)',
+      () {
+        final CubicContour c = cubicContourFromContour(_square());
+        final CubicSegment closingEdge = c.segments.last;
+        expect(closingEdge.end, const Offset(0, 0));
+        expect(
+          closingEdge.c1,
+          within(distance: 1e-9, from: const Offset(0, 20 / 3)),
+        );
+        expect(
+          closingEdge.c2,
+          within(distance: 1e-9, from: const Offset(0, 10 / 3)),
+        );
+      },
+    );
   });
 
   group('subdivideToCount', () {

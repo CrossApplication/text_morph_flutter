@@ -72,7 +72,10 @@ enum GlyphAlignment {
 
 /// Detailed knobs for [TextMorph]/[Morph], layered underneath the
 /// common [MorphStyle] and stagger options. Every field defaults to a value
-/// that reproduces the same look as if the option didn't exist.
+/// that reproduces the same look as if the option didn't exist — except
+/// [alignment], whose default ([GlyphAlignment.diff]) postdates, and differs
+/// from, this package's original glyph-by-glyph-by-index pairing; see
+/// [alignment] for why that default was chosen anyway.
 class MorphOptions {
   /// Creates a [MorphOptions]. All parameters are optional.
   const MorphOptions({
@@ -210,6 +213,15 @@ class MorphOptions {
 
   /// How glyphs from the two strings are paired when they don't correspond
   /// one-to-one.
+  ///
+  /// Defaults to [GlyphAlignment.diff], not [GlyphAlignment.byIndex] — the
+  /// one field on this class whose default doesn't reproduce this package's
+  /// pre-[MorphOptions] look (which paired purely by index). [diff]'s
+  /// edit-distance pairing keeps unrelated glyphs still instead of shifting
+  /// the whole tail of a string for a single insertion/deletion, which reads
+  /// better for typical text-to-text transitions; [byIndex] remains
+  /// available for callers who want the original strictly-positional
+  /// pairing.
   final GlyphAlignment alignment;
 
   /// A uniform scale "breath" applied to every glyph over the course of the

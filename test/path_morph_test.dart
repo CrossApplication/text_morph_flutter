@@ -65,6 +65,30 @@ Contour _holeSquareContour(
   );
 }
 
+/// A degenerate, zero-area "folded line" contour: every vertex sits on
+/// `y = 0`, tracing from `(offsetX, 0)` out to `(offsetX + a, 0)` then back
+/// to `(offsetX + b, 0)` before closing. Two contours built from the same
+/// `a`/`b` but different `offsetX` are exact translated copies of each
+/// other (congruent); two built from different `a`/`b` ratios are
+/// genuinely different shapes. Used to exercise `_shapeDissimilarity`'s
+/// degenerate-bounding-box fallback (both normalized shapes collapse onto
+/// the same horizontal line).
+Contour _flatContour(double offsetX, double a, double b) {
+  final List<PathCommand> commands = <PathCommand>[
+    MoveTo(offsetX, 0),
+    LineTo(offsetX + a, 0),
+    LineTo(offsetX + b, 0),
+    ClosePath(),
+  ];
+  final ({WindingDirection winding, double signedArea}) w =
+      computeWindingResult(commands);
+  return Contour(
+    commands: commands,
+    winding: w.winding,
+    signedArea: w.signedArea,
+  );
+}
+
 void main() {
   late Font font;
 
@@ -655,6 +679,31 @@ void main() {
           to: const <Contour>[],
         );
         expect(morph.matchedShapeDissimilarity, 0.0);
+      },
+    );
+
+    test(
+      'matchedShapeDissimilarity does not misreport two differently-shaped '
+      'degenerate (zero-area, collinear) contours as identical merely '
+      'because their combined bounding box collapses to a line '
+      '(regression: this used to short-circuit to 0.0 for any degenerate '
+      'bounding box, regardless of whether the shapes actually matched)',
+      () {
+        // Same folded-line shape, just translated — an exact congruent
+        // copy once normalized, so this must stay ~0.
+        final double congruentMoved = PathMorph(
+          from: <Contour>[_flatContour(0, 10, 5)],
+          to: <Contour>[_flatContour(100, 10, 5)],
+        ).matchedShapeDissimilarity;
+        expect(congruentMoved, closeTo(0.0, 1e-6));
+
+        // A differently-proportioned fold: genuinely a different shape,
+        // not a translated copy.
+        final double differentFold = PathMorph(
+          from: <Contour>[_flatContour(0, 10, 5)],
+          to: <Contour>[_flatContour(0, 10, 9)],
+        ).matchedShapeDissimilarity;
+        expect(differentFold, greaterThan(0.01));
       },
     );
 

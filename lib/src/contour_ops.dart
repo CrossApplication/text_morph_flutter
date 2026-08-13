@@ -152,7 +152,7 @@ CubicContour cubicContourFromContour(Contour contour) {
   // to judge its length — add it defensively in that case rather than lose a
   // segment `_sanitizedCubicContour` downstream still expects to sanitize.
   if (!closingDistanceSquared.isFinite || closingDistanceSquared > 1e-9) {
-    segments.add(CubicSegment(current, start, start));
+    segments.add(_linearCubicSegment(current, start));
   }
 
   return CubicContour(start, segments);
