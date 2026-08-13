@@ -108,6 +108,7 @@ class _ButtonStateDemoPageState extends State<ButtonStateDemoPage> {
   Font? _font;
   _ButtonStep _step = _ButtonStep.send;
   GlyphAlignment _alignment = GlyphAlignment.diff;
+  double _stagger = 0.35;
   bool _playing = true;
   bool _pressed = false;
   bool _showBanner = false;
@@ -159,15 +160,19 @@ class _ButtonStateDemoPageState extends State<ButtonStateDemoPage> {
         case _ButtonStep.send:
           _step = _ButtonStep.sending;
           _alignment = GlyphAlignment.diff;
+          _stagger = 0.35;
           _showBanner = false;
         case _ButtonStep.sending:
           _step = _ButtonStep.done;
           // Text (many elements) -> shape (1 element): see doc comment above.
           _alignment = GlyphAlignment.wholePath;
+          // stagger has no effect between a TextSource and a ShapeSource.
+          _stagger = 0.0;
         case _ButtonStep.done:
           _step = _ButtonStep.send;
           // Shape (1 element) -> text (3 elements): same fix, reversed.
           _alignment = GlyphAlignment.wholePath;
+          _stagger = 0.0;
           _showBanner = false;
       }
     });
@@ -336,7 +341,7 @@ class _ButtonStateDemoPageState extends State<ButtonStateDemoPage> {
                             duration: _morphDuration,
                             color: Colors.white,
                             style: MorphStyle.shape,
-                            stagger: 0.35,
+                            stagger: _stagger,
                             options: MorphOptions(
                               alignment: _alignment,
                               staggerCurve: Curves.easeOutCubic,
