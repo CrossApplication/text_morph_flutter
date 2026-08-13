@@ -248,8 +248,13 @@ class TextMorph {
       'downgraded to `GlyphAlignment.wholePath` whenever either side is a '
       'ShapeSource.',
     );
+    final bool tooManyGlyphsForPerGlyphSlots =
+        fromGlyphs.length > _maxAlignedGlyphSlots ||
+        toGlyphs.length > _maxAlignedGlyphSlots;
     final List<_Slot> slots =
-        canAlignByGlyph && options.alignment != GlyphAlignment.wholePath
+        canAlignByGlyph &&
+            options.alignment != GlyphAlignment.wholePath &&
+            !tooManyGlyphsForPerGlyphSlots
         ? _buildAlignedSlots(
             fromGlyphs,
             toGlyphs,
@@ -293,6 +298,21 @@ class TextMorph {
   /// paragraph — stays comfortably under this; it only matters for
   /// externally-sourced text morphed without a caller-imposed length limit.
   static const int _maxDiffAlignmentGlyphs = 400;
+
+  /// Above this many glyphs on either side, the per-glyph pipeline
+  /// (`GlyphAlignment.diff`/`byIndex`, [_buildAlignedSlots]) is skipped
+  /// entirely — regardless of the requested [MorphOptions.alignment] —
+  /// in favor of `GlyphAlignment.wholePath`'s single flattened-contour-pool
+  /// [PathMorph] ([_buildWholePathSlots]), whose own contour/vertex ceilings
+  /// already bound cost for a pool this large. Unlike [_maxDiffAlignmentGlyphs]
+  /// (which only changes *which alignment algorithm* runs),
+  /// [_buildAlignedSlots] builds one [_Slot] — and one [PathMorph] — per
+  /// glyph with no ceiling of its own, and every un-settled slot re-runs a
+  /// `Path.combine` union each frame; an externally-sourced string morphed
+  /// without a caller-imposed length limit could otherwise build an
+  /// unbounded number of both up front. Ordinary UI text — even a long
+  /// paragraph — stays comfortably under this.
+  static const int _maxAlignedGlyphSlots = 2000;
 
   static List<_Slot> _buildAlignedSlots(
     List<GlyphPathResult> fromGlyphs,

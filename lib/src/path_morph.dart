@@ -191,6 +191,21 @@ class PathMorph {
   /// way ends up bounded the same amount, in the common case of a small pool.
   static const int _maxVerticesPerContour = 2000;
 
+  /// Above this many raw [PathCommand]s, [_boundedContour] pre-strides a
+  /// contour (see [_preStridedIfOversized]) before doing anything else with
+  /// it — including the full [cubicContourFromContour] conversion and the
+  /// [_hasNonFiniteCoordinate] scan, both of which walk every command
+  /// unconditionally and would otherwise run at full, uncapped size before
+  /// [_maxVerticesPerContour]/[_effectiveMaxVerticesPerContour] ever gets a
+  /// chance to shrink the result. Set well above [_maxVerticesPerContour]
+  /// (same "large, round, comfortably above real use" reasoning as the caps
+  /// above) so ordinary contours are never pre-strided — only ones already
+  /// many times larger than anything the vertex cap would let through
+  /// anyway, e.g. a caller-supplied [Contour] (nothing stops [ShapeSource]'s
+  /// primary constructor from accepting one with an enormous command count)
+  /// built from millions of commands.
+  static const int _maxRawCommandsBeforeConversion = _maxVerticesPerContour * 8;
+
   /// Floor [_effectiveMaxVerticesPerContour] never scales below, regardless
   /// of pool size — a contour decimated past this stops resembling the
   /// original silhouette meaningfully, so this trades further cost reduction
@@ -248,19 +263,48 @@ class PathMorph {
   /// [ui.Path] — corrupting `getBounds()`/rendering for the whole morph, not
   /// just the one malformed contour.
   static Contour _boundedContour(Contour contour, int maxVertices) {
-    final bool needsSanitizing = _hasNonFiniteCoordinate(contour.commands);
+    final Contour candidate = _preStridedIfOversized(contour);
+    final bool needsSanitizing = _hasNonFiniteCoordinate(candidate.commands);
     if (!needsSanitizing) {
-      final CubicContour cubic = cubicContourFromContour(contour);
-      if (cubic.segments.length <= maxVertices) return contour;
+      final CubicContour cubic = cubicContourFromContour(candidate);
+      if (cubic.segments.length <= maxVertices) return candidate;
       return _contourFromCubic(decimateToMaxSegments(cubic, maxVertices));
     }
     final CubicContour sanitized = _sanitizedCubicContour(
-      cubicContourFromContour(contour),
+      cubicContourFromContour(candidate),
     );
     final CubicContour bounded = sanitized.segments.length <= maxVertices
         ? sanitized
         : decimateToMaxSegments(sanitized, maxVertices);
     return _contourFromCubic(bounded);
+  }
+
+  /// Returns [contour] unchanged if it has at most
+  /// [_maxRawCommandsBeforeConversion] commands; otherwise returns a cheap,
+  /// strided subsample built by indexing directly into
+  /// `contour.commands` (an O(1)-indexable [List]) at fixed intervals —
+  /// touching only the picked commands, not every command in between — so
+  /// this stays proportional to [_maxRawCommandsBeforeConversion] regardless
+  /// of how much larger the original command count is.
+  static Contour _preStridedIfOversized(Contour contour) {
+    final List<PathCommand> commands = contour.commands;
+    if (commands.length <= _maxRawCommandsBeforeConversion) return contour;
+    final int stride = (commands.length / _maxRawCommandsBeforeConversion)
+        .ceil();
+    final List<PathCommand> picked = <PathCommand>[commands.first];
+    for (int i = stride; i < commands.length; i += stride) {
+      final PathCommand cmd = commands[i];
+      if (cmd is ClosePath) continue;
+      picked.add(cmd);
+    }
+    picked.add(ClosePath());
+    final ({WindingDirection winding, double signedArea}) w =
+        computeWindingResult(picked);
+    return Contour(
+      commands: picked,
+      winding: w.winding,
+      signedArea: w.signedArea,
+    );
   }
 
   static Contour _contourFromCubic(CubicContour cubic) {
@@ -316,10 +360,29 @@ class PathMorph {
     return false;
   }
 
+  /// Replaces every non-finite (`NaN`/`Infinity`) coordinate in [contour]
+  /// with the nearest preceding finite point instead of the origin —
+  /// collapsing the bad stretch to a stationary point at wherever the
+  /// contour was last known-good, rather than a long visible spike toward
+  /// `(0, 0)`. For [GlyphAlignment.wholePath], glyph positions are baked
+  /// into contour coordinates as absolute offsets, so a single bad
+  /// coordinate can otherwise sit far from the origin — snapping it there
+  /// trades a hard failure for a glaring, unrelated rendering artifact
+  /// instead of a merely-degenerate (but locally plausible) one.
   static CubicContour _sanitizedCubicContour(CubicContour contour) {
-    ui.Offset finiteOffset(ui.Offset o) =>
-        ui.Offset(o.dx.isFinite ? o.dx : 0, o.dy.isFinite ? o.dy : 0);
-    return CubicContour(finiteOffset(contour.start), <CubicSegment>[
+    final bool startFinite =
+        contour.start.dx.isFinite && contour.start.dy.isFinite;
+    ui.Offset lastFinite = startFinite ? contour.start : ui.Offset.zero;
+    final ui.Offset start = lastFinite;
+    ui.Offset finiteOffset(ui.Offset o) {
+      if (o.dx.isFinite && o.dy.isFinite) {
+        lastFinite = o;
+        return o;
+      }
+      return lastFinite;
+    }
+
+    return CubicContour(start, <CubicSegment>[
       for (final CubicSegment s in contour.segments)
         CubicSegment(
           finiteOffset(s.c1),

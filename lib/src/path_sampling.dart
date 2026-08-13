@@ -57,7 +57,7 @@ const int _maxContoursFromPath = 500;
 ///
 /// Regardless of [sampleSpacing], no sub-path contributes more than
 /// [_maxStepsPerSubPath] vertices, and no more than [_maxContoursFromPath]
-/// sub-paths are sampled — see there.
+/// sub-paths are visited — see there.
 ///
 /// Throws [ArgumentError] if [sampleSpacing] isn't a positive, finite
 /// number.
@@ -70,8 +70,15 @@ List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
     );
   }
   final List<Contour> contours = <Contour>[];
+  int subPathsVisited = 0;
   for (final ui.PathMetric metric in path.computeMetrics()) {
-    if (contours.length >= _maxContoursFromPath) break;
+    // Counts every sub-path visited, not just ones accepted into [contours]
+    // below — a `path` built from an unbounded number of degenerate
+    // sub-paths (skipped by the `continue`s below, so they'd never grow
+    // `contours.length`) would otherwise never trip this break and force an
+    // unbounded walk of `computeMetrics()`.
+    if (subPathsVisited >= _maxContoursFromPath) break;
+    subPathsVisited++;
     final double length = metric.length;
     // `isFinite` also rejects NaN, which a plain `length <= 0` check would
     // let through (`NaN <= 0` is false) straight into `(length /

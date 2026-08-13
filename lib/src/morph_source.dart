@@ -368,6 +368,9 @@ class _BidiChunk {
 class ShapeSource extends MorphSource {
   /// Creates a [ShapeSource] from already-built [contours].
   ///
+  /// At most [_maxContours] contours are kept; any beyond that are dropped
+  /// rather than kept in full — see [_maxContours].
+  ///
   /// [semanticLabel] becomes this source's [MorphSource.semanticLabel] —
   /// `null` by default (an arbitrary shape has no natural text
   /// description), but pass one (e.g. `"checkmark icon"`) whenever this
@@ -380,8 +383,8 @@ class ShapeSource extends MorphSource {
     bool flipY = false,
     this.semanticLabel,
   }) : _contours = flipY
-           ? <Contour>[for (final Contour c in contours) c.flipY()]
-           : contours,
+           ? <Contour>[for (final Contour c in _bounded(contours)) c.flipY()]
+           : List<Contour>.of(_bounded(contours)),
        // [sourceBounds] is always expressed in the same pre-flip coordinate
        // space [contours] was authored in (e.g. `path.getBounds()` in
        // [ShapeSource.fromPath], computed on the original Y-down `path`) —
@@ -430,6 +433,26 @@ class ShapeSource extends MorphSource {
   @override
   final String? semanticLabel;
 
+  /// Hard cap on how many [Contour]s this constructor accepts, regardless
+  /// of how many [contours] passes in. Matches [contoursFromPath]'s own
+  /// [_maxContoursFromPath] cap ([ShapeSource.fromPath] is protected by it
+  /// already, since it builds [contours] from [contoursFromPath] itself) —
+  /// unlike that factory, this primary constructor takes a raw
+  /// `List<Contour>` directly (e.g. from an SVG path data parser the caller
+  /// wrote) with no length check of its own, so [resolveElements]'s
+  /// [_boundsOf]/[_fitted] passes — each an unconditional scan over every
+  /// contour/command — would otherwise run at whatever size the caller
+  /// handed in before `PathMorph`'s own contour/vertex ceilings ever get a
+  /// chance to trim it. Excess contours are dropped rather than sampled
+  /// down, matching [contoursFromPath]'s "drop remaining sub-paths" fallback.
+  static const int _maxContours = 500;
+
+  static Iterable<Contour> _bounded(List<Contour> contours) {
+    return contours.length > _maxContours
+        ? contours.take(_maxContours)
+        : contours;
+  }
+
   static ui.Rect? _flippedY(ui.Rect? rect) {
     if (rect == null) return null;
     return ui.Rect.fromLTRB(rect.left, -rect.bottom, rect.right, -rect.top);
@@ -441,7 +464,9 @@ class ShapeSource extends MorphSource {
     required TextAlign textAlign,
   }) {
     // A single shape has no lines to align.
-    final ui.Rect bounds = _sourceBounds ?? _boundsOf(_contours);
+    final ui.Rect bounds = _sanitizedBounds(
+      _sourceBounds ?? _boundsOf(_contours),
+    );
     // A zero/negative-height box (e.g. a single horizontal line, or an empty
     // shape) has no meaningful height to fit fontSize against — fall back to
     // an unscaled fit rather than skipping the origin shift too.
@@ -484,6 +509,22 @@ class ShapeSource extends MorphSource {
       contour,
       (List<PathCommand> c) => c.translate(-originX, -originY).scale(factor),
     );
+  }
+
+  // Falls each non-finite edge of `bounds` back to a finite neighbor (`left`/
+  // `top` to 0, `right`/`bottom` to whichever of `left`/`top` is already
+  // resolved) rather than letting it propagate — a caller-supplied
+  // `sourceBounds` with a NaN/Infinity component (e.g. from a malformed/
+  // hostile SVG `viewBox`) would otherwise carry straight into `_fitted`'s
+  // translate/scale and every contour coordinate downstream, the same class
+  // of corrupted-metric input `TextSource.referenceHeight` already guards
+  // against for font metrics.
+  static ui.Rect _sanitizedBounds(ui.Rect bounds) {
+    final double left = bounds.left.isFinite ? bounds.left : 0.0;
+    final double top = bounds.top.isFinite ? bounds.top : 0.0;
+    final double right = bounds.right.isFinite ? bounds.right : left;
+    final double bottom = bounds.bottom.isFinite ? bounds.bottom : top;
+    return ui.Rect.fromLTRB(left, top, right, bottom);
   }
 
   static ui.Rect _boundsOf(List<Contour> contours) {
