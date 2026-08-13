@@ -80,7 +80,14 @@ void main() {
         6,
       );
       expect(subdivided.segments.length, 6);
-      expect(subdivided.vertices, contains(const Offset(50, 0)));
+      expect(
+        subdivided.vertices.any(
+          (Offset v) => (v - const Offset(50, 0)).distance < 1e-9,
+        ),
+        isTrue,
+        reason:
+            'expected a vertex near (50, 0) after subdividing the long edge',
+      );
     });
 
     test('reaches a large target count with the correct vertex count and '

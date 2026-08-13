@@ -87,7 +87,18 @@ CubicContour cubicContourFromContour(Contour contour) {
     switch (cmd) {
       case LineTo(:final double x, :final double y):
         final Offset end = Offset(x, y);
-        segments.add(CubicSegment(current, end, end));
+        // Control points at 1/3 and 2/3 along the line (not `current`/`end`
+        // themselves) make this cubic's parametrization genuinely linear in
+        // `t` — `C1 = current`, `C2 = end` instead traces the same straight
+        // line but via the smoothstep-shaped `3t²-2t³` remap, which
+        // subdivideToCount's always-symmetric t=0.5 bisection happens not to
+        // care about, but arbitrary-fraction splitters (subdivideBothToCount,
+        // used for wobble densification and post-alignment resync) do:
+        // splitting a smoothstep-parametrized line at a 1/k fraction clusters
+        // the new points near the endpoints instead of spacing them evenly.
+        final Offset third = current + (end - current) / 3;
+        final Offset twoThirds = current + (end - current) * (2 / 3);
+        segments.add(CubicSegment(third, twoThirds, end));
         current = end;
       case QuadTo(
         :final double controlX,
