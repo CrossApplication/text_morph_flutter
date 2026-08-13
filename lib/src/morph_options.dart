@@ -128,6 +128,17 @@ class MorphOptions {
   /// change-detection [MorphOptions.==] exists for — see its doc comment —
   /// and can make an in-progress transition snap instead of continuing
   /// smoothly.
+  ///
+  /// Unlike `TextMorph`'s own overall animation progress (which an
+  /// overshoot [Curve] like `Curves.elasticOut` is explicitly designed for
+  /// and correctly extrapolates past 0/1), this curve's *output* is clamped
+  /// to `[0, 1]` before it's used to place each glyph's stagger window —
+  /// an overshooting curve here would otherwise strand a glyph's own
+  /// progress short of settling at 0/1 even once the whole-string animation
+  /// reaches its exact endpoints. A monotonically increasing curve is also
+  /// assumed for the per-glyph windows to open in the intended left-to-right
+  /// order; a non-monotonic curve still produces valid (non-crashing, fully
+  /// settling) windows, just not necessarily in that order.
   final Curve staggerCurve;
 
   /// Shifts the hole/counter contours' timing relative to the solid

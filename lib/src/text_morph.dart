@@ -952,7 +952,17 @@ class TextMorph {
     // instead of using the full timeline.
     if (stagger == 0 || slotCount <= 1) return (0.0, 1.0);
     final double positionFraction = index / (slotCount - 1);
-    final double curved = staggerCurve.transform(positionFraction);
+    // Clamped to [0, 1]: an overshooting curve (e.g. Curves.elasticOut,
+    // legitimate for the whole-morph animation curve but not documented as
+    // safe here — see MorphOptions.staggerCurve) can otherwise push `begin`/
+    // `end` below 0 or above 1, which — unlike `t` overshooting past a
+    // slot's window (windowed()'s intentional extrapolation) — silently
+    // strands this slot's `windowed(t)` short of 0.0/1.0 even at the
+    // whole-string animation's own exact endpoints, so it never visually
+    // finishes settling.
+    final double curved = staggerCurve
+        .transform(positionFraction)
+        .clamp(0.0, 1.0);
     final double begin = curved * stagger;
     final double end = 1.0 - (1.0 - curved) * stagger;
     return (begin, end);
