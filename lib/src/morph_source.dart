@@ -234,6 +234,16 @@ class TextSource extends MorphSource {
     if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
       truncated = truncated.substring(0, truncated.length - 1);
     }
+    // Don't leave a trailing combining mark orphaned from the base
+    // character it was meant to sit on (e.g. Hebrew niqqud cut apart from
+    // its consonant) — trim back to the last non-mark character. Every
+    // range _isCombiningMark recognizes is a single UTF-16 code unit, so
+    // codeUnitAt (not full rune decoding) is enough here, matching the
+    // surrogate check above.
+    while (truncated.isNotEmpty &&
+        _isCombiningMark(truncated.codeUnitAt(truncated.length - 1))) {
+      truncated = truncated.substring(0, truncated.length - 1);
+    }
     return truncated;
   }
 
@@ -297,13 +307,52 @@ class TextSource extends MorphSource {
           mirrored.write(String.fromCharCode(rune));
         }
       } else {
-        for (final int rune in chunk.runes.reversed) {
-          final String char = String.fromCharCode(rune);
-          mirrored.write(_bidiMirrorPairs[char] ?? char);
+        // Reverse whole base+combining-mark clusters, not individual runes:
+        // a mark always attaches to whichever rune *precedes* it in the
+        // output stream, so reversing rune-by-rune (the old behavior) tears
+        // a cluster like Hebrew letter+niqqud apart and re-attaches the mark
+        // to a different, now-adjacent letter.
+        for (final List<int> cluster in _clusters(chunk.runes).reversed) {
+          for (final int rune in cluster) {
+            final String char = String.fromCharCode(rune);
+            mirrored.write(_bidiMirrorPairs[char] ?? char);
+          }
         }
       }
     }
     return mirrored.toString();
+  }
+
+  // Groups `runes` into base+trailing-combining-mark clusters, in original
+  // (unreversed) order — a leading mark with nothing before it in `runes`
+  // just starts its own single-rune cluster.
+  static List<List<int>> _clusters(List<int> runes) {
+    final List<List<int>> clusters = <List<int>>[];
+    for (final int rune in runes) {
+      if (_isCombiningMark(rune) && clusters.isNotEmpty) {
+        clusters.last.add(rune);
+      } else {
+        clusters.add(<int>[rune]);
+      }
+    }
+    return clusters;
+  }
+
+  // Nonspacing/enclosing combining marks relevant to the "pure, non-cursive
+  // RTL script" scope `rtlScript` documents itself as supporting: Hebrew
+  // points/cantillation (U+0591-05BD, U+05BF, U+05C1-05C2, U+05C4-05C5,
+  // U+05C7) plus the general Combining Diacritical Marks block (U+0300-036F)
+  // used for plain accents across other scripts. Not a full Unicode
+  // combining-class table — matches this package's existing "Hebrew-like,
+  // not full UAX #9" scope rather than attempting general script support.
+  static bool _isCombiningMark(int rune) {
+    if (rune >= 0x0300 && rune <= 0x036F) return true;
+    if (rune >= 0x0591 && rune <= 0x05BD) return true;
+    if (rune == 0x05BF) return true;
+    if (rune >= 0x05C1 && rune <= 0x05C2) return true;
+    if (rune >= 0x05C4 && rune <= 0x05C5) return true;
+    if (rune == 0x05C7) return true;
+    return false;
   }
 
   static const Map<String, String> _bidiMirrorPairs = <String, String>{

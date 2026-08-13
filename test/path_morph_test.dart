@@ -1000,14 +1000,38 @@ void main() {
       }
     });
 
+    test('pathAt tolerates a non-finite t (NaN or +/-Infinity) instead of '
+        "producing non-finite geometry (regression: _windowedT's overshoot "
+        'extrapolation branch only checked `t > 1.0`/`t < 0.0`, both true '
+        'for Infinity too, returning an unclamped Infinite `raw` instead of '
+        'routing it through the final clamp)', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 20, 20)];
+      final PathMorph morph = PathMorph(from: from, to: to);
+
+      for (final double t in <double>[
+        double.nan,
+        double.infinity,
+        double.negativeInfinity,
+      ]) {
+        final ui.Rect bounds = morph.pathAt(t).getBounds();
+        expect(bounds.left.isFinite, isTrue, reason: 't=$t left');
+        expect(bounds.top.isFinite, isTrue, reason: 't=$t top');
+        expect(bounds.right.isFinite, isTrue, reason: 't=$t right');
+        expect(bounds.bottom.isFinite, isTrue, reason: 't=$t bottom');
+      }
+    });
+
     group('large contour counts', () {
-      test('a pool larger than the hole-classification/proximity-match caps '
-          'still builds a valid PathMorph — pairing degrades to area rank '
-          'rather than paying O(n²)/O(n³) matching cost', () {
+      test('a pool larger than the proximity-match cap still builds a valid '
+          'PathMorph — pairing degrades to area rank rather than paying '
+          'O(n²)/O(n³) matching cost', () {
         // 250 non-overlapping, same-winding (solid) squares on each side —
-        // above both `_maxContoursForHoleClassification` (300, checked
-        // against the combined from+to pool passed to `_splitByRole`) and
-        // `_maxContoursForProximityMatch` (200, checked per role group).
+        // above `_maxContoursForProximityMatch` (200, checked per role
+        // group), but below `_maxContoursForHoleClassification` (300,
+        // checked per side independently — see the dedicated tests below for
+        // that cap), so this alone doesn't exercise the hole-classification
+        // skip.
         final List<Contour> from = <Contour>[
           for (int i = 0; i < 250; i++)
             _squareContour(
@@ -1033,6 +1057,53 @@ void main() {
           reason:
               'a mid-flight frame should still composite to a '
               'non-degenerate shape',
+        );
+      });
+
+      test('crossing _maxContoursForHoleClassification on one side only '
+          "does not corrupt the other side's hole rendering at its own "
+          'endpoint (regression: verifies role-group pairing/compositing '
+          'stays correct per side even when only one side skips '
+          'classification)', () {
+        // "from" is oversized (301 > 300): 299 filler solid squares placed
+        // far away, plus its own outer+hole pair — that pair's hole (holeA)
+        // is force-classified as solid (see _maxContoursForHoleClassification
+        // doc), so it will render filled at "from"'s own endpoint (t=0),
+        // which the second expectation below documents. "to" is small (2
+        // contours) and gets correctly split into solid/hole as usual.
+        final List<Contour> from = <Contour>[
+          for (int i = 0; i < 299; i++)
+            _squareContour(
+              1000 + i * 12.0,
+              0,
+              1000 + i * 12.0 + 10,
+              10.0 + i * 0.01,
+            ),
+          _squareContour(0, 0, 20, 20), // outerA
+          _holeSquareContour(5, 5, 15, 15), // holeA: misclassified as solid.
+        ];
+        final List<Contour> to = <Contour>[
+          _squareContour(0, 0, 20, 20), // outerB
+          _holeSquareContour(5, 5, 15, 15), // holeB: correctly a hole.
+        ];
+        expect(from.length, greaterThan(300));
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        expect(
+          morph.pathAt(1).contains(const ui.Offset(10, 10)),
+          isFalse,
+          reason:
+              "to's own hole must still be punched at t=1 even though "
+              "from's oversized pool lost hole classification",
+        );
+        expect(
+          morph.pathAt(0).contains(const ui.Offset(10, 10)),
+          isTrue,
+          reason:
+              'accepted trade-off: holeA sits in the oversized "from" pool, '
+              'so it renders filled at t=0 instead of as a counter — see '
+              '_maxContoursForHoleClassification',
         );
       });
 

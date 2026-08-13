@@ -173,7 +173,8 @@ class TextMorph {
   /// [style] chooses the overall rendering approach (see [MorphStyle]);
   /// [stagger] is the fraction of the animation spent staggering per-glyph
   /// start times across the string (`0` = every glyph animates in lockstep,
-  /// the default) — it has no effect under
+  /// the default), clamped to `[0, 1]` (a non-finite value falls back to
+  /// `0`) rather than validated by an assert — it has no effect under
   /// `MorphOptions.alignment == GlyphAlignment.wholePath`, nor whenever
   /// [from]/[to] aren't both [TextSource] (see the class doc), since
   /// neither case has more than one slot to stagger. [options] holds the
@@ -206,7 +207,10 @@ class TextMorph {
     MorphCache? cache,
     TextAlign textAlign = TextAlign.center,
   }) {
-    assert(stagger >= 0.0 && stagger <= 1.0, 'stagger must be within [0, 1]');
+    // stagger's [0, 1] contract (see Morph.stagger's doc) is enforced
+    // defensively at the point of use, not by an assert here — see
+    // _staggerWindow, which clamps in-range and falls back to "no stagger"
+    // for a non-finite value in every build mode, not just debug.
     final double resolvedFromFontSize = fromFontSize ?? fontSize;
     final List<GlyphPathResult> fromGlyphs = from.resolveElements(
       resolvedFromFontSize,
@@ -568,7 +572,15 @@ class TextMorph {
   /// can't express a per-glyph alpha blend. Use [frameAt] for a
   /// cross-fade-aware result.
   ui.Path pathAt(double t) {
-    final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
+    // `_Slot.windowed` tolerates a non-finite `t` (it settles at the "to"
+    // endpoint), but `centerOffset` is computed straight from `t` with no
+    // such guard — a non-finite value here would reach `Path.shift`'s
+    // `Offset` below and crash (`pathAt`/`frameAt` are public entry points a
+    // caller with their own CustomPainter can drive directly). Falls back
+    // to the same "to" endpoint `windowed` settles at, so a non-finite `t`
+    // doesn't leave this shifted independently of the per-slot geometry.
+    final double safeT = t.isFinite ? t : 1.0;
+    final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
     ui.Path? local = _localShapeUnionAt(t);
     for (final _Slot slot in _slots) {
       if (slot.mode != _RenderMode.crossFade) continue;
@@ -688,7 +700,11 @@ class TextMorph {
   /// Returns the interpolated frame at `t`, separating shape-morph geometry
   /// from cross-fade glyphs so both can be rendered correctly.
   MorphFrame frameAt(double t) {
-    final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, t);
+    // See pathAt's identical guard: centerOffset feeds both shapePath's
+    // Offset.shift below and each cross-fade glyph's transform via `x`, so a
+    // non-finite `t` needs pinning here too, not just for slot geometry.
+    final double safeT = t.isFinite ? t : 1.0;
+    final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
     final ui.Path? local = _localShapeUnionAt(t);
     final ui.Path shapePath = local == null
         ? ui.Path()
@@ -771,7 +787,13 @@ class TextMorph {
     // `idlePulseAmount` has no assert-based range check of its own (unlike
     // `MorphOptions`' other numeric fields), so a non-finite value reaching
     // here would otherwise scale every glyph point to a non-finite position.
-    if (_idlePulseAmount == 0.0 || !_idlePulseAmount.isFinite) return 1.0;
+    // `t` gets the same guard: `pathAt`/`frameAt` are public entry points a
+    // caller with their own CustomPainter can drive directly, so a
+    // caller-supplied non-finite `t` shouldn't propagate into glyph geometry
+    // either, the same as a bad `idlePulseAmount` doesn't.
+    if (_idlePulseAmount == 0.0 || !_idlePulseAmount.isFinite || !t.isFinite) {
+      return 1.0;
+    }
     return 1.0 + _idlePulseAmount * math.sin(math.pi * t);
   }
 
@@ -963,6 +985,15 @@ class TextMorph {
     double stagger,
     Curve staggerCurve,
   ) {
+    // TextMorph.between's assert enforces stagger's [0, 1] contract, but
+    // asserts compile out of release builds — and a NaN specifically slips
+    // past every guard downstream (windowed()'s `windowEnd <= windowBegin`
+    // check and clamp() both no-op on NaN via IEEE-754 comparison semantics)
+    // instead of erroring, silently corrupting this slot's geometry. Treat
+    // any non-finite value as "no stagger" and clamp the rest, the same
+    // fallback this package uses elsewhere for a bad external value (e.g.
+    // MorphSource.referenceHeight's ascender/descender guard).
+    final double safeStagger = stagger.isFinite ? stagger.clamp(0.0, 1.0) : 0.0;
     // A single slot has nothing to stagger relative to — the same "stagger
     // has no effect" contract TextMorph.between documents for
     // GlyphAlignment.wholePath and non-text sources, which also always
@@ -970,7 +1001,7 @@ class TextMorph {
     // would be forced to 0 for a lone slot (e.g. a single-character
     // per-glyph-aligned morph), squeezing the window to (0, 1 - stagger)
     // instead of using the full timeline.
-    if (stagger == 0 || slotCount <= 1) return (0.0, 1.0);
+    if (safeStagger == 0 || slotCount <= 1) return (0.0, 1.0);
     final double positionFraction = index / (slotCount - 1);
     // Clamped to [0, 1]: an overshooting curve (e.g. Curves.elasticOut,
     // legitimate for the whole-morph animation curve but not documented as
@@ -983,8 +1014,8 @@ class TextMorph {
     final double curved = staggerCurve
         .transform(positionFraction)
         .clamp(0.0, 1.0);
-    final double begin = curved * stagger;
-    final double end = 1.0 - (1.0 - curved) * stagger;
+    final double begin = curved * safeStagger;
+    final double end = 1.0 - (1.0 - curved) * safeStagger;
     return (begin, end);
   }
 
@@ -1230,8 +1261,15 @@ class _Slot {
     // undershoot below 0 — should keep extrapolating past its own
     // endpoint; a slot whose window already closed before that edge has
     // genuinely finished and must still settle at 0/1, not re-open.
-    if (t > 1.0 && windowEnd == 1.0) return raw;
-    if (t < 0.0 && windowBegin == 0.0) return raw;
+    //
+    // `t.isFinite` additionally guards this from an actual +/-Infinity `t`
+    // (not a finite overshoot): `t > 1.0`/`t < 0.0` are true for Infinity
+    // too, but `raw` would then be Infinity itself, returned unclamped —
+    // requiring finiteness routes that case to the plain clamp below
+    // instead, which resolves Infinity to 1.0/0.0 correctly (ordinary
+    // comparison, not the NaN case raw.clamp also has to handle).
+    if (t.isFinite && t > 1.0 && windowEnd == 1.0) return raw;
+    if (t.isFinite && t < 0.0 && windowBegin == 0.0) return raw;
     return raw.clamp(0.0, 1.0);
   }
 

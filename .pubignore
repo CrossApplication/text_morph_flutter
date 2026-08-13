@@ -18,3 +18,12 @@ local.properties
 *.mobileprovision
 
 test/
+
+# example/text_morph_demo is included so pub.dev can display its source, but
+# native platform scaffolding and the fonts it needs to actually *run* aren't
+# read on pub.dev and aren't needed to browse the example's Dart source —
+# excluding them keeps the archive lean the same way test/ already does for
+# code that's needed for development but not for consuming the package.
+example/text_morph_demo/macos/
+example/text_morph_demo/web/
+example/text_morph_demo/assets/fonts/

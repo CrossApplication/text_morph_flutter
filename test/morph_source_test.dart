@@ -161,6 +161,26 @@ void main() {
       expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'BADC');
     });
 
+    test('rtlScript keeps a combining mark attached to its own preceding '
+        'base character through mirroring, instead of re-attaching it to a '
+        'different, now-adjacent character (regression: reversing runes '
+        'individually tore a base+mark cluster apart)', () {
+      // 'A' + combining acute accent (U+0301) + 'B' + 'C'. Reversing runes
+      // one at a time would produce "C" "B" U+0301 "A" — the mark ending up
+      // next to "B" instead of "A". Reversing whole clusters keeps the mark
+      // with "A".
+      final TextSource source = TextSource(
+        font: font,
+        text: 'ÁBC',
+        rtlScript: true,
+      );
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'CBÁ');
+    });
+
     test('two TextSources differing only in rtlScript are unequal, so an '
         'rtlScript-only change is recognized as a real target change', () {
       expect(
@@ -278,6 +298,25 @@ void main() {
         textAlign: TextAlign.left,
       );
       expect(elements.length, lessThan(100000));
+    });
+
+    test('a trailing combining mark landing exactly at the 4096-character '
+        'truncation boundary is trimmed along with (not left orphaned '
+        'after) its now-excluded base character (regression: only a '
+        'dangling UTF-16 surrogate was previously guarded against at this '
+        'cut point, not a combining mark)', () {
+      // 4095 'a's + a combining acute accent (U+0301) lands the mark
+      // exactly at index 4095 — the last character substring(0, 4096)
+      // includes. The 100 trailing 'b's just pad text past the cap.
+      final String text =
+          ('a' * 4095) + String.fromCharCode(0x0301) + ('b' * 100);
+      final TextSource source = TextSource(font: font, text: text);
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.length, 4095);
+      expect(elements.last.sourceText, 'a');
     });
 
     test('referenceHeight overrides MorphSource\'s bare-fontSize default '
@@ -430,6 +469,44 @@ void main() {
       expect(atStart.isEmpty, isFalse);
       expect(atEnd.isEmpty, isFalse);
       expect(atMid.isEmpty, isFalse);
+    });
+
+    test('an empty ShapeSource (zero contours) morphs to/from real text '
+        'without throwing, collapsing to nothing at its own endpoint '
+        '(regression: previously untested end to end, unlike the '
+        '"cat"->shape and hole-compositing cases above)', () {
+      final ShapeSource empty = ShapeSource(<Contour>[]);
+      final TextMorph toEmpty = TextMorph.between(
+        from: TextSource(font: font, text: 'O'),
+        to: empty,
+        fontSize: _fontSize,
+      );
+
+      final ui.Rect atStart = toEmpty.pathAt(0).getBounds();
+      final ui.Rect atMid = toEmpty.pathAt(0.5).getBounds();
+      final ui.Rect atEnd = toEmpty.pathAt(1).getBounds();
+
+      expect(atStart.isEmpty, isFalse, reason: '"O" still renders at t=0');
+      expect(atEnd.isEmpty, isTrue, reason: 'nothing to render at t=1');
+      expect(atMid.width.isFinite, isTrue);
+      expect(atMid.height.isFinite, isTrue);
+    });
+
+    test('ShapeSource.fromPath with a completely empty ui.Path morphs to/from '
+        'real text without throwing, the same as the zero-contour '
+        'constructor case above', () {
+      final ShapeSource empty = ShapeSource.fromPath(ui.Path());
+      final TextMorph toEmpty = TextMorph.between(
+        from: TextSource(font: font, text: 'O'),
+        to: empty,
+        fontSize: _fontSize,
+      );
+
+      for (final double t in <double>[0, 0.5, 1]) {
+        final ui.Rect bounds = toEmpty.pathAt(t).getBounds();
+        expect(bounds.width.isFinite, isTrue, reason: 't=$t width');
+        expect(bounds.height.isFinite, isTrue, reason: 't=$t height');
+      }
     });
 
     test('a hole in the "to" glyph never renders as a stray filled patch '

@@ -123,14 +123,35 @@ class PathMorph {
   final double _contourTimingOffset;
   final bool _useAreaCorrectedPop;
 
-  /// Above this many contours in one pool (both roles combined, before
-  /// [_splitByRole]), [_classifyHoles]'s O(n²) nesting test — each pair
-  /// additionally costing an O(vertices) ray-cast when their bounds overlap
-  /// — is skipped entirely and every contour in the pool is treated as
-  /// solid. A pathologically large [GlyphAlignment.wholePath] string or a
-  /// very high-vertex-count [ShapeSource] loses hole/counter detection
-  /// rather than blocking the UI thread while classifying it; ordinary
-  /// glyphs and icons never come close to this many contours.
+  /// Above this many contours in one side's own pool (both roles combined,
+  /// before [_splitByRole] splits solid from hole; checked per side,
+  /// independently of the other side's count), [_classifyHoles]'s O(n²)
+  /// nesting test — each pair additionally costing an O(vertices) ray-cast
+  /// when their bounds overlap — is skipped for that side, and every contour
+  /// in its pool, including any genuine hole/counter, is treated as solid —
+  /// permanently, for that contour's entire lifetime in the morph, not just
+  /// part of it.
+  ///
+  /// This does *not* corrupt pairing with the other side even when only one
+  /// side crosses the cap: each role group is still matched and composited
+  /// independently (see [_pairGroup], [_solidsMinusHoles]), so the other
+  /// side's correctly-classified holes are still subtracted properly (an
+  /// unmatched one just grows/shrinks from a point, like any other
+  /// from/to contour-count mismatch). The defect is confined to the
+  /// oversized side's own miscategorized contours, which render filled
+  /// instead of as counters regardless of what the other side does — the
+  /// same outcome a genuinely single-sided "pathologically large" input
+  /// would produce.
+  ///
+  /// Reachable by more than pathological input: [GlyphAlignment.wholePath]
+  /// pools every character's contours from a whole string into one list, and
+  /// ordinary Latin text with several holed letters ('a', 'e', 'o', 'g', ...)
+  /// can cross 300 total contours well within a single realistic sentence,
+  /// not only for extreme strings or very high-vertex-count [ShapeSource]
+  /// input. Losing hole/counter detection there is an accepted trade-off
+  /// against blocking the UI thread while classifying it, but it's worth
+  /// knowing this can visibly kick in for ordinary-length text, not just
+  /// pathological cases.
   static const int _maxContoursForHoleClassification = 300;
 
   /// Above this many contours on either side of one role group,
@@ -670,8 +691,14 @@ class PathMorph {
     // `TextMorph._Slot.windowed`'s identical rule for per-glyph stagger
     // windows — see [_cachedContourAt] for why losing this silently would
     // be wrong.
-    if (t > 1.0 && end == 1.0) return raw;
-    if (t < 0.0 && begin == 0.0) return raw;
+    //
+    // `t.isFinite` additionally guards this from an actual +/-Infinity `t`
+    // (not a finite overshoot): `t > 1.0`/`t < 0.0` are true for Infinity
+    // too, but `raw` would then be Infinity itself, returned unclamped —
+    // requiring finiteness routes that case to the plain clamp below
+    // instead, which resolves Infinity to 1.0/0.0 correctly.
+    if (t.isFinite && t > 1.0 && end == 1.0) return raw;
+    if (t.isFinite && t < 0.0 && begin == 0.0) return raw;
     return raw.clamp(0.0, 1.0);
   }
 
@@ -1147,7 +1174,7 @@ class PathMorph {
       ...fromAreas,
       ...toAreas,
     ].reduce(math.max);
-    final double scale = math.sqrt(math.max(largestArea, 1e-6));
+    final double scale = _safeAreaScale(largestArea);
 
     final List<List<double>> cost = <List<double>>[
       for (int i = 0; i < m; i++)
@@ -1292,6 +1319,17 @@ class PathMorph {
   /// outlines side by side effectively would, independent of how densely
   /// or unevenly either side happened to be subdivided.
   ///
+  /// Floor under an area before taking its square root as a length scale,
+  /// shared by every call site that does this (see [_matchByProximity],
+  /// [_shapeDissimilarity]) so the floor value only needs to change in one
+  /// place — unrelated to [CubicContour]/closing-gap thresholds elsewhere
+  /// (e.g. `contour_ops.dart`'s squared-distance epsilon), which compare a
+  /// different quantity for a different purpose.
+  static const double _minAreaForScale = 1e-6;
+
+  static double _safeAreaScale(double area) =>
+      math.sqrt(math.max(area, _minAreaForScale));
+
   /// See [PathMorph.matchedShapeDissimilarity].
   static double _shapeDissimilarity(
     CubicContour alignedA,
@@ -1303,8 +1341,8 @@ class PathMorph {
     final List<ui.Offset> verticesB = alignedB.vertices;
     if (verticesA.isEmpty || verticesB.isEmpty) return 0.0;
 
-    final double scaleA = math.sqrt(math.max(areaA, 1e-6));
-    final double scaleB = math.sqrt(math.max(areaB, 1e-6));
+    final double scaleA = _safeAreaScale(areaA);
+    final double scaleB = _safeAreaScale(areaB);
     final ui.Offset centroidA = _averageOf(verticesA);
     final ui.Offset centroidB = _averageOf(verticesB);
     final List<ui.Offset> normalizedA = <ui.Offset>[

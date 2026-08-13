@@ -187,6 +187,11 @@ class Morph extends StatefulWidget {
   /// Fraction of the animation spent staggering per-glyph start times
   /// across the string, in `[0, 1]`. `0` (the default) animates every
   /// glyph in lockstep.
+  ///
+  /// A value outside `[0, 1]` is clamped into range; a non-finite value
+  /// (e.g. `double.nan`) is treated as `0` (no stagger) rather than
+  /// corrupting glyph timing — this isn't validated by an assert, so
+  /// passing one is silently corrected instead of throwing in debug builds.
   final double stagger;
 
   /// Detailed thresholds and timing knobs; see [MorphOptions].

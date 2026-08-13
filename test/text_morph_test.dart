@@ -660,6 +660,81 @@ void main() {
       expect(bounds.height.isFinite, isTrue);
     });
 
+    test('a non-finite stagger degrades to no stagger instead of corrupting '
+        'slot timing (regression: stagger\'s [0, 1] contract used to be '
+        'enforced only by an assert in TextMorph.between, which compiles '
+        'out of release builds — and a NaN specifically slipped past '
+        'windowed()\'s guard/clamp via IEEE-754 comparison semantics '
+        'instead of erroring; now enforced defensively in _staggerWindow '
+        'instead, in every build mode)', () {
+      final TextMorph staggered = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        stagger: double.nan,
+      );
+
+      for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+        final ui.Rect bounds = staggered.pathAt(t).getBounds();
+        expect(bounds.width.isFinite, isTrue, reason: 't=$t width');
+        expect(bounds.height.isFinite, isTrue, reason: 't=$t height');
+      }
+    });
+
+    test('pathAt/frameAt tolerate a non-finite t (NaN or +/-Infinity) '
+        'instead of crashing (regression: centerOffset was computed '
+        'straight from the raw `t` with no guard, so a non-finite `t` — '
+        'pathAt/frameAt are public entry points a caller with their own '
+        'CustomPainter can drive directly — reached a dart:ui Offset/Matrix4 '
+        'call and threw a "must be finite" assertion instead of degrading '
+        'gracefully)', () {
+      final TextMorph shapeMorph = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+      final TextMorph crossFadeMorph = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+      );
+
+      for (final double t in <double>[
+        double.nan,
+        double.infinity,
+        double.negativeInfinity,
+      ]) {
+        expect(
+          shapeMorph.pathAt(t).getBounds().width.isFinite,
+          isTrue,
+          reason: 'pathAt t=$t',
+        );
+        final MorphFrame frame = crossFadeMorph.frameAt(t);
+        expect(
+          frame.shapePath.getBounds().width.isFinite,
+          isTrue,
+          reason: 'frameAt t=$t shapePath',
+        );
+        for (final CrossFadeGlyph glyph in frame.crossFades) {
+          expect(
+            glyph.fromPath.getBounds().width.isFinite,
+            isTrue,
+            reason: 'frameAt t=$t crossFade fromPath',
+          );
+          expect(
+            glyph.toPath.getBounds().width.isFinite,
+            isTrue,
+            reason: 'frameAt t=$t crossFade toPath',
+          );
+          expect(glyph.alpha.isFinite, isTrue, reason: 'frameAt t=$t alpha');
+        }
+      }
+    });
+
     test('GlyphAlignment.wholePath reproduces the exact from/to extents at '
         't=0 and t=1, same as per-glyph alignment', () {
       final TextMorph wholePath = TextMorph(
@@ -990,6 +1065,61 @@ void main() {
             uncached.pathAt(t).getBounds(),
             reason: 'at t=$t the cached morph must match the uncached one',
           );
+        }
+      });
+    });
+
+    group('large-input fallback thresholds', () {
+      test('a string just above _maxAlignedGlyphSlots (2000 glyphs per '
+          'side) still builds a valid TextMorph via the wholePath fallback, '
+          'instead of building one per-glyph _Slot/PathMorph pair with no '
+          'ceiling of its own (regression: this boundary was previously '
+          'unexercised by any test)', () {
+        // Cycling through the alphabet rather than repeating one letter so
+        // _matchByAreaRank doesn't pair everything on exact-area ties.
+        const String chars = 'abcdefghijklmnopqrstuvwxyz';
+        final String from = List<String>.generate(
+          2001,
+          (int i) => chars[i % chars.length],
+        ).join();
+        final String to = List<String>.generate(
+          2001,
+          (int i) => chars[(i + 5) % chars.length],
+        ).join();
+        final TextMorph morph = TextMorph(
+          font: font,
+          from: from,
+          to: to,
+          fontSize: _fontSize,
+        );
+
+        for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+          final ui.Rect bounds = morph.pathAt(t).getBounds();
+          expect(bounds.width.isFinite, isTrue, reason: 't=$t width');
+          expect(bounds.height.isFinite, isTrue, reason: 't=$t height');
+          expect(bounds.isEmpty, isFalse, reason: 't=$t non-degenerate');
+        }
+      });
+
+      test('a string above _maxDiffAlignmentGlyphs (400 glyphs per side) '
+          'but at/below _maxAlignedGlyphSlots still builds a valid '
+          'TextMorph via the byIndex fallback within the per-glyph slot '
+          'pipeline (regression: this boundary was previously unexercised '
+          'by any test)', () {
+        final String from = 'a' * 500;
+        final String to = 'b' * 500;
+        final TextMorph morph = TextMorph(
+          font: font,
+          from: from,
+          to: to,
+          fontSize: _fontSize,
+        );
+
+        for (final double t in <double>[0, 0.25, 0.5, 0.75, 1]) {
+          final ui.Rect bounds = morph.pathAt(t).getBounds();
+          expect(bounds.width.isFinite, isTrue, reason: 't=$t width');
+          expect(bounds.height.isFinite, isTrue, reason: 't=$t height');
+          expect(bounds.isEmpty, isFalse, reason: 't=$t non-degenerate');
         }
       });
     });
