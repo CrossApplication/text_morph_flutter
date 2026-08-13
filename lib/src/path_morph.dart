@@ -922,13 +922,25 @@ class PathMorph {
     final List<Contour> fromSorted = _sortedByArea(boundedFrom);
     final List<Contour> toSorted = _sortedByArea(boundedTo);
 
+    // Shared across every helper below that needs a contour's
+    // `CubicContour` — `_classifyHoles`, `_matchByProximity`'s centroids,
+    // and `_pairGroup`'s own pairing all convert the very same `Contour`
+    // instances (this cache is keyed by identity, and every stage below
+    // only ever filters/reorders `boundedFrom`/`boundedTo`'s references,
+    // never rebuilds a contour), so memoizing here turns what would
+    // otherwise be up to three redundant O(vertices) conversions per
+    // contour into one.
+    final Map<Contour, CubicContour> cubicCache = <Contour, CubicContour>{};
+
     final (List<Contour> fromSolid, List<Contour> fromHoles) = _splitByRole(
       fromSorted,
       holeAreaRatioThreshold,
+      cubicCache,
     );
     final (List<Contour> toSolid, List<Contour> toHoles) = _splitByRole(
       toSorted,
       holeAreaRatioThreshold,
+      cubicCache,
     );
 
     return <_ContourPair>[
@@ -938,6 +950,7 @@ class PathMorph {
         _PairGroup.solid,
         selfWobbleDetour,
         wobbleRandom,
+        cubicCache,
       ),
       ..._pairGroup(
         fromHoles,
@@ -945,13 +958,24 @@ class PathMorph {
         _PairGroup.hole,
         selfWobbleDetour,
         wobbleRandom,
+        cubicCache,
       ),
     ];
   }
 
+  /// Returns the [CubicContour] for [c], reusing [cache]'s entry if one from
+  /// an earlier call within the same [PathMorph] construction already
+  /// exists — see [_buildPairs]'s `cubicCache` for why this is safe to share
+  /// across every stage of one construction.
+  static CubicContour _cachedCubicContour(
+    Map<Contour, CubicContour> cache,
+    Contour c,
+  ) => cache.putIfAbsent(c, () => cubicContourFromContour(c));
+
   static (List<Contour> solid, List<Contour> holes) _splitByRole(
     List<Contour> areaSorted,
     double holeAreaRatioThreshold,
+    Map<Contour, CubicContour> cubicCache,
   ) {
     if (areaSorted.isEmpty) return (const <Contour>[], const <Contour>[]);
     if (areaSorted.length > _maxContoursForHoleClassification) {
@@ -960,6 +984,7 @@ class PathMorph {
     final List<bool> isHole = _classifyHoles(
       areaSorted,
       holeAreaRatioThreshold,
+      cubicCache,
     );
     final List<Contour> solid = <Contour>[];
     final List<Contour> holes = <Contour>[];
@@ -1006,13 +1031,15 @@ class PathMorph {
   static List<bool> _classifyHoles(
     List<Contour> contours,
     double holeAreaRatioThreshold,
+    Map<Contour, CubicContour> cubicCache,
   ) {
     final int n = contours.length;
     final List<double> areas = <double>[
       for (final Contour c in contours) c.signedArea.abs(),
     ];
     final List<List<ui.Offset>> polygons = <List<ui.Offset>>[
-      for (final Contour c in contours) cubicContourFromContour(c).vertices,
+      for (final Contour c in contours)
+        _cachedCubicContour(cubicCache, c).vertices,
     ];
     final List<ui.Offset> centroids = <ui.Offset>[
       for (final List<ui.Offset> polygon in polygons) _averageOf(polygon),
@@ -1100,6 +1127,7 @@ class PathMorph {
     _PairGroup group,
     double selfWobbleDetour,
     math.Random wobbleRandom,
+    Map<Contour, CubicContour> cubicCache,
   ) {
     final List<_ContourPair> pairs = <_ContourPair>[];
     final ({
@@ -1107,11 +1135,14 @@ class PathMorph {
       List<int> unmatchedFrom,
       List<int> unmatchedTo,
     })
-    match = _matchByProximity(fromGroup, toGroup);
+    match = _matchByProximity(fromGroup, toGroup, cubicCache);
 
     for (final (int fromIndex, int toIndex) in match.matchedIndices) {
-      final CubicContour a = cubicContourFromContour(fromGroup[fromIndex]);
-      final CubicContour b = cubicContourFromContour(toGroup[toIndex]);
+      final CubicContour a = _cachedCubicContour(
+        cubicCache,
+        fromGroup[fromIndex],
+      );
+      final CubicContour b = _cachedCubicContour(cubicCache, toGroup[toIndex]);
       var (CubicContour alignedA, CubicContour alignedB) = alignContourPair(
         a: a,
         windingA: fromGroup[fromIndex].winding,
@@ -1150,7 +1181,7 @@ class PathMorph {
 
     // Leftover "from" contours have no counterpart: shrink to their centroid.
     for (final int i in match.unmatchedFrom) {
-      final CubicContour a = cubicContourFromContour(fromGroup[i]);
+      final CubicContour a = _cachedCubicContour(cubicCache, fromGroup[i]);
       pairs.add(
         _ContourPair(
           a,
@@ -1163,7 +1194,7 @@ class PathMorph {
 
     // Leftover "to" contours have no counterpart: grow from their centroid.
     for (final int i in match.unmatchedTo) {
-      final CubicContour b = cubicContourFromContour(toGroup[i]);
+      final CubicContour b = _cachedCubicContour(cubicCache, toGroup[i]);
       pairs.add(
         _ContourPair(
           collapsedTo(b, centroidOf(b)),
@@ -1198,7 +1229,11 @@ class PathMorph {
     List<int> unmatchedFrom,
     List<int> unmatchedTo,
   })
-  _matchByProximity(List<Contour> fromGroup, List<Contour> toGroup) {
+  _matchByProximity(
+    List<Contour> fromGroup,
+    List<Contour> toGroup,
+    Map<Contour, CubicContour> cubicCache,
+  ) {
     final int m = fromGroup.length;
     final int n = toGroup.length;
     if (m == 0 || n == 0) {
@@ -1214,10 +1249,12 @@ class PathMorph {
     }
 
     final List<ui.Offset> fromCentroids = <ui.Offset>[
-      for (final Contour c in fromGroup) _sanitizedOffset(_centroidOf(c)),
+      for (final Contour c in fromGroup)
+        _sanitizedOffset(_centroidOf(cubicCache, c)),
     ];
     final List<ui.Offset> toCentroids = <ui.Offset>[
-      for (final Contour c in toGroup) _sanitizedOffset(_centroidOf(c)),
+      for (final Contour c in toGroup)
+        _sanitizedOffset(_centroidOf(cubicCache, c)),
     ];
     final List<double> fromAreas = <double>[
       for (final Contour c in fromGroup) _sanitizedArea(c.signedArea.abs()),
@@ -1336,8 +1373,10 @@ class PathMorph {
     return distance + areaDiffRatio;
   }
 
-  static ui.Offset _centroidOf(Contour c) =>
-      _averageOf(cubicContourFromContour(c).vertices);
+  static ui.Offset _centroidOf(
+    Map<Contour, CubicContour> cubicCache,
+    Contour c,
+  ) => _averageOf(_cachedCubicContour(cubicCache, c).vertices);
 
   // A malformed contour (e.g. caller-supplied NaN/Infinity coordinates)
   // must not poison the shared `largestArea`/`scale` normalization used
