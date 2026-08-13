@@ -85,15 +85,27 @@ class CrossFadeGlyph {
 ///
 /// ### Performance
 ///
-/// [pathAt]/[frameAt] run once per animation frame and, per slot beyond the
-/// first, composite that slot's positioned outline into the rest via a real
-/// Skia path-boolean union (`ui.PathOperation.union`) — `addPath` can't be
-/// used instead without silently dropping any hole a slot's own [PathMorph]
-/// cut via `PathOperation.difference` (see `_positionedGlyphPath`'s doc).
-/// This is on top of each shape-mode slot's own [PathMorph.pathAt] cost —
-/// see there. For a per-glyph-aligned morph (`byIndex`/`diff`) this scales
-/// with the number of glyphs on screen; for `GlyphAlignment.wholePath` it
-/// collapses to a single slot (no per-frame union at all), at the cost of
+/// [pathAt]/[frameAt] run once per animation frame and composite every
+/// slot's positioned outline into one result via [_mergeDisjoint] — a cheap
+/// `Path.addPath` for a slot whose bounds don't overlap anything already
+/// placed (the common case: glyphs in ordinary text don't overlap each
+/// other), falling back to a real Skia path-boolean union
+/// (`ui.PathOperation.union`) only for a slot that does overlap something —
+/// plain `addPath` alone can't be used unconditionally without silently
+/// dropping any hole a slot's own [PathMorph] cut via
+/// `PathOperation.difference` (see `_positionedGlyphPath`'s doc and
+/// [_mergeDisjoint]'s own doc for how forcing `PathFillType.evenOdd` avoids
+/// that). This keeps per-frame compositing roughly O(n) for ordinary,
+/// non-overlapping text instead of the O(n²)-or-worse an unconditional
+/// union per slot used to cost as accumulated-path complexity grew — a
+/// 500-glyph transition took ~19s for one `pathAt` call under the old
+/// unconditional union, 1,500 glyphs took over 7 minutes, well before
+/// `_maxAlignedGlyphSlots` (2,000) or `_maxDiffAlignmentGlyphs` (400) — the
+/// thresholds meant to bound *unbounded* input — would even engage. This is
+/// on top of each shape-mode slot's own [PathMorph.pathAt] cost — see there.
+/// For a per-glyph-aligned morph (`byIndex`/`diff`) this scales with the
+/// number of glyphs on screen; for `GlyphAlignment.wholePath` it collapses
+/// to a single slot (no per-frame compositing at all), at the cost of
 /// [PathMorph]'s own O(n²) construction-time and hole-subtraction costs
 /// scaling with the *combined* contour count of the whole string instead.
 ///
@@ -582,6 +594,9 @@ class TextMorph {
     final double safeT = t.isFinite ? t : 1.0;
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
     ui.Path? local = _localShapeUnionAt(t);
+    final List<ui.Rect> placedBounds = <ui.Rect>[
+      if (local != null) local.getBounds(),
+    ];
     for (final _Slot slot in _slots) {
       if (slot.mode != _RenderMode.crossFade) continue;
       final double effectiveT = slot.windowed(t);
@@ -594,7 +609,7 @@ class TextMorph {
         effectiveT,
         _pulseScale(effectiveT),
       );
-      local = local == null ? glyphLocal : _unionInto(local, glyphLocal);
+      local = _mergeDisjoint(local, placedBounds, glyphLocal);
     }
     if (local == null) return ui.Path();
     return centerOffset == 0.0
@@ -616,12 +631,12 @@ class TextMorph {
   /// - Per-slot (see `_Slot.localPathAt`): once a slot's own `windowed(t)`
   ///   settles to exactly `0` or `1`, its positioned local outline is fixed
   ///   for the rest of the transition and is built only once.
-  /// - The union of every *currently* settled slot ("the settled union",
+  /// - The merge of every *currently* settled slot ("the settled union",
   ///   cached in `_settledUnionCache`/`_settledMaskCache`): rebuilt only when
   ///   the specific set of settled slots changes, not every frame. A frame
   ///   with `k` active (not-yet-settled) slots out of `n` total then only
-  ///   pays for `k` fresh unions plus one union against the cached settled
-  ///   result, instead of `n` unions from scratch.
+  ///   pays for `k` fresh [_mergeDisjoint] calls plus one merging in the
+  ///   cached settled result, instead of `n` calls from scratch.
   ui.Path? _localShapeUnionAt(double t) {
     final List<_Slot> shapeSlots = <_Slot>[
       for (final _Slot slot in _slots)
@@ -649,34 +664,36 @@ class TextMorph {
       if (cachedState != null && _intListEquals(cachedState, state)) {
         settledUnion = _settledUnionCache;
       } else {
+        final List<ui.Rect> placedBounds = <ui.Rect>[];
         for (int i = 0; i < shapeSlots.length; i++) {
           if (state[i] == 0) continue;
           final ui.Path local = shapeSlots[i].localPathAt(effectiveTs[i], 1.0);
-          settledUnion = settledUnion == null
-              ? local
-              : _unionInto(settledUnion, local);
+          settledUnion = _mergeDisjoint(settledUnion, placedBounds, local);
         }
         _settledUnionCache = settledUnion;
         _settledMaskCache = state;
       }
     }
 
-    // The first slot contributed to the combined result (whether from the
-    // settled union above or the first active slot below) needs no boolean
-    // union — unioning with an empty path is a no-op that would still pay
-    // for a full Skia path-boolean pass every frame (see the class doc's
-    // performance note). Every slot after that still needs a real union:
-    // two glyphs' own solids-minus-holes-composited paths can't just be
-    // concatenated via `addPath` without losing their fill resolution (see
-    // `_positionedGlyphPath`'s doc).
-    ui.Path? combined = settledUnion;
+    // `combined` never starts as `settledUnion` directly (unlike before this
+    // was bounds-aware): `_mergeDisjoint` can now mutate its accumulator in
+    // place via `addPath` when nothing overlaps, and `settledUnion` may be
+    // `_settledUnionCache` itself — mutating that shared instance here would
+    // corrupt it for every future frame that reuses the same settled mask.
+    // Routing it through `_mergeDisjoint` as the first piece produces a
+    // fresh, private copy before anything below can touch it.
+    ui.Path? combined;
+    final List<ui.Rect> placedBounds = <ui.Rect>[];
+    if (settledUnion != null) {
+      combined = _mergeDisjoint(combined, placedBounds, settledUnion);
+    }
     for (int i = 0; i < shapeSlots.length; i++) {
       if (state[i] != 0) continue;
       final ui.Path local = shapeSlots[i].localPathAt(
         effectiveTs[i],
         _pulseScale(effectiveTs[i]),
       );
-      combined = combined == null ? local : _unionInto(combined, local);
+      combined = _mergeDisjoint(combined, placedBounds, local);
     }
     return combined;
   }
@@ -689,12 +706,69 @@ class TextMorph {
     return true;
   }
 
-  // Merges [positioned] into [path] via a true boolean union rather than
-  // `Path.addPath` — see `_positionedGlyphPath`'s doc for why: a glyph path
-  // composited with `PathOperation.difference` only keeps its holes once
-  // it's spliced into a sibling path the same way, via another boolean op.
-  static ui.Path _unionInto(ui.Path path, ui.Path positioned) {
-    return ui.Path.combine(ui.PathOperation.union, path, positioned);
+  /// Merges [piece] into [existing] (`null` meaning "nothing placed yet"),
+  /// appending [piece]'s bounds to [placedBounds] as a side effect so the
+  /// caller's next call sees it too. Returns the new accumulated path —
+  /// always reassign the result, since [existing] itself is never mutated
+  /// unless it was already a private copy this same accumulation produced
+  /// (see below).
+  ///
+  /// Uses a real `Path.combine(union, ...)` only when [piece]'s bounds
+  /// overlap something already placed; otherwise a cheap `Path.addPath`.
+  /// Mirrors `PathMorph._solidsMinusHoles`'s identical optimization and
+  /// identical reason: an unconditional boolean union per piece costs more
+  /// as the accumulated path grows (Skia's path-op cost scales with operand
+  /// complexity), turning what should be an O(n) composite into
+  /// O(n²)-or-worse for ordinary, non-overlapping text — measured before
+  /// this existed: a 500-glyph transition took ~19s for one `pathAt` call,
+  /// 1,500 glyphs took over 7 minutes, for text the class doc already
+  /// describes as comfortably "ordinary" (`_maxAlignedGlyphSlots` is 2,000).
+  /// Ordinary glyphs in a string never overlap each other, so `addPath` is
+  /// the common path in practice; only genuinely overlapping content (e.g.
+  /// an italic font's overlapping sidebearings, or a hand-authored
+  /// `ShapeSource` with intentionally overlapping regions) pays the real
+  /// union cost, and only for the pieces that actually overlap.
+  ///
+  /// A piece with empty bounds (a fully collapsed `growing`/`shrinking`
+  /// pair's point-endpoint) is skipped entirely rather than `addPath`-ed —
+  /// unlike the old unconditional `Path.combine(union, ...)`, which
+  /// incidentally normalized a zero-area subpath out of the result, a raw
+  /// `addPath` would leave its stray coordinate sitting in the composited
+  /// path, silently widening `getBounds()`.
+  ///
+  /// The result's `fillType` is forced to `evenOdd` for the same reason
+  /// `_solidsMinusHoles` forces it there: [piece] may itself already be a
+  /// solid-minus-hole composite from an inner `PathMorph.pathAt()` call,
+  /// and per `_positionedGlyphPath`'s doc, `addPath` only keeps such a
+  /// piece's hole correctly cut if the *destination* path it's spliced into
+  /// shares the fill resolution that produced it — `addPath` doesn't carry
+  /// a source path's own `fillType` over, so whichever `fillType` the
+  /// accumulator itself has is what governs every appended piece, cut or
+  /// not. A plain, hole-free piece (e.g. "l"'s stem) renders identically
+  /// under `evenOdd` or `nonzero`, so forcing it doesn't cost those pieces
+  /// anything.
+  static ui.Path? _mergeDisjoint(
+    ui.Path? existing,
+    List<ui.Rect> placedBounds,
+    ui.Path piece,
+  ) {
+    final ui.Rect pieceBounds = piece.getBounds();
+    if (pieceBounds.isEmpty) return existing;
+    final ui.Path result;
+    if (existing == null) {
+      result = ui.Path()
+        ..fillType = ui.PathFillType.evenOdd
+        ..addPath(piece, ui.Offset.zero);
+    } else if (placedBounds.any(
+      (ui.Rect placed) => placed.overlaps(pieceBounds),
+    )) {
+      result = ui.Path.combine(ui.PathOperation.union, existing, piece);
+    } else {
+      existing.addPath(piece, ui.Offset.zero);
+      result = existing;
+    }
+    placedBounds.add(pieceBounds);
+    return result;
   }
 
   /// Returns the interpolated frame at `t`, separating shape-morph geometry

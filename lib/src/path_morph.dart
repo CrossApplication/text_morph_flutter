@@ -563,21 +563,42 @@ class PathMorph {
   /// while staying region-identical to the pooled version — a hole whose
   /// bounds miss a solid's couldn't have cut anything from it either way.
   ///
-  /// The per-solid results are then joined with `Path.addPath` whenever a
-  /// piece's bounds don't overlap any piece already placed — provably safe,
-  /// since disjoint pieces have no winding ambiguity for `addPath` to get
-  /// wrong (unlike splicing an *overlapping* difference-resolved path via
-  /// `addPath`, which risks losing its hole — see `TextMorph._unionInto`'s
-  /// doc). This isn't just an optimization: `Path.combine(union, ...)`
-  /// itself turned out to have the same precision fragility as `difference`
-  /// above when one operand is tiny relative to the other — repeatedly
-  /// unioning a small solid (e.g. "."'s dot) into an already-large
-  /// accumulated path could silently drop the small one entirely. Falling
-  /// back to a real union only for pieces that do overlap something already
-  /// placed (rare — e.g. an italic font's overlapping sidebearings, or a
-  /// hand-authored [ShapeSource] icon with intentionally overlapping
-  /// regions) keeps that fragile operation off the common, correctness-safe
-  /// path.
+  /// The per-solid results are then grouped into disjoint *clusters* — each
+  /// cluster a real `Path.combine(union, ...)` of every solid touching it
+  /// transitively, but clusters themselves never overlap each other, so the
+  /// final join across clusters is a cheap `Path.addPath` per cluster,
+  /// provably safe since disjoint pieces have no winding ambiguity for
+  /// `addPath` to get wrong (unlike splicing an *overlapping*
+  /// difference-resolved path via `addPath`, which risks losing its hole).
+  ///
+  /// Merging is scoped to *the specific cluster a new solid overlaps*, never
+  /// to one ever-growing accumulator across every solid processed so far —
+  /// that distinction is the whole reason this exists rather than a single
+  /// running `result` merged one solid at a time. A single running
+  /// accumulator makes each individual union's cost scale with *everything
+  /// already placed*, not just the piece actually being merged: under
+  /// `GlyphAlignment.wholePath`, a large pool that skips hole/counter
+  /// classification (see [_maxContoursForHoleClassification]) leaves every
+  /// hole-bearing letter's outer ring and counter as two separately-pooled
+  /// "solid" pieces whose bounds inherently overlap (a hole always nests
+  /// inside the shape it cuts) — each such pair forces a real union, and
+  /// with enough of them the accumulator-based approach costs
+  /// O(pool size × pairs needing union) overall (measured: ~615 unions
+  /// among 3,541 solids took 37s total for a 2,001-character
+  /// `GlyphAlignment.wholePath` string). Scoping each union to only the
+  /// local cluster it actually belongs to — typically just that one outer
+  /// ring + its own counter, a tiny, constant-size merge independent of
+  /// how many *other*, unrelated letters came before it — keeps the total
+  /// cost proportional to the pool size instead.
+  ///
+  /// `Path.combine(union, ...)` also has a documented precision fragility
+  /// distinct from cost: repeatedly unioning a small solid (e.g. "."'s dot)
+  /// into an already-large accumulated path could silently drop the small
+  /// one entirely. Scoping merges to small local clusters keeps each
+  /// union's operands close in size too, the same way it keeps their cost
+  /// down — a piece only ever unions against the (typically similarly
+  /// small) cluster it geometrically belongs to, never against an unrelated
+  /// giant accumulated blob.
   ///
   /// [solidGeometry] and [holeGeometry] carry each contour's already-built
   /// [ui.Path] and bounds alongside it (see [_ContourGeometry]) rather than
@@ -599,15 +620,21 @@ class PathMorph {
       for (final _ContourGeometry hole in holeGeometry) hole.bounds,
     ];
 
-    ui.Path? result;
-    final List<ui.Rect> placedBounds = <ui.Rect>[];
+    // Each cluster is a `Path` (already merged, private — safe to `addPath`
+    // into further) paired with the bounding rect of everything merged into
+    // it so far. Clusters are mutually disjoint by construction: a new
+    // piece either joins the one(s) it overlaps (merging them together if
+    // it bridges more than one) or starts a fresh cluster of its own.
+    final List<ui.Path> clusterPaths = <ui.Path>[];
+    final List<ui.Rect> clusterBounds = <ui.Rect>[];
+
     for (final _ContourGeometry solid in solidGeometry) {
       final ui.Path solidPath = solid.path;
       final ui.Rect solidBounds = solid.bounds;
       // A fully collapsed (zero-area) contour — a `growing`/`shrinking`
       // pair's point-endpoint, see [_areaCorrectedT] — has no visual
-      // contribution either way, but including it via `addPath` (unlike
-      // the old pooled `Path.combine` call, whose boolean op incidentally
+      // contribution either way, but including it via `addPath` (unlike a
+      // pooled `Path.combine` call, whose boolean op incidentally
       // normalized zero-area subpaths out of the result entirely) leaves
       // its raw coordinate sitting in the composited path, silently
       // widening `getBounds()` to include a point nothing is actually
@@ -637,39 +664,71 @@ class PathMorph {
         );
       }
 
-      if (result == null) {
-        // A fresh `Path`, never `cutSolid` directly — `cutSolid` aliases
-        // `solidPath` itself whenever `relevantHoles` is empty, which for a
-        // settled contour is `_ContourGeometry`'s cached, shared `Path`
-        // instance (see `_cachedGeometryAt`); assigning it as `result`
-        // directly would let a *later* iteration's `result.addPath(...)`
-        // below mutate that shared instance in place, corrupting the cache
-        // for every future frame that reuses it.
+      final List<int> overlapping = <int>[
+        for (int i = 0; i < clusterBounds.length; i++)
+          if (clusterBounds[i].overlaps(solidBounds)) i,
+      ];
+
+      if (overlapping.isEmpty) {
+        // A fresh, private `Path`, never `cutSolid` directly — `cutSolid`
+        // aliases `solidPath` itself whenever `relevantHoles` is empty,
+        // which for a settled contour is `_ContourGeometry`'s cached,
+        // shared `Path` instance (see `_cachedGeometryAt`); appending it
+        // into a wrapper here rather than using it as the cluster path
+        // directly means a *later* piece joining this cluster mutates only
+        // the wrapper, never that shared instance, so the cache stays
+        // correct for every future frame that reuses it.
         //
         // `fillType` is forced to `evenOdd` (Skia's own convention for a
-        // `Path.combine(difference, ...)` result — see [_solidsMinusHoles]'s
-        // doc) rather than copied from `cutSolid`, and kept there for the
-        // rest of this loop: `Path.addPath` doesn't carry `fillType` over
-        // from what it appends, so every later disjoint piece appended below
-        // via `result.addPath(...)` — whether or not *that* piece needed a
-        // hole cut — renders correctly under the one fill rule that's
-        // simultaneously correct for a plain simple loop and for a
-        // solid-minus-hole region, instead of only working out when the
-        // first-processed piece happens to set the "right" fill rule for
-        // every piece that comes after it.
-        result = ui.Path()
-          ..fillType = ui.PathFillType.evenOdd
-          ..addPath(cutSolid, ui.Offset.zero);
-      } else if (placedBounds.any(
-        (ui.Rect placed) => placed.overlaps(solidBounds),
-      )) {
-        result = ui.Path.combine(ui.PathOperation.union, result, cutSolid);
+        // `Path.combine(difference, ...)` result) rather than copied from
+        // `cutSolid`, for the same reason it's forced on every cluster and
+        // on the final joined result below: `Path.addPath` doesn't carry
+        // `fillType` over from what it appends, so a plain, hole-free piece
+        // (which renders identically under `evenOdd` or `nonzero`) costs
+        // nothing by sharing the one fill rule a solid-minus-hole piece
+        // actually needs.
+        clusterPaths.add(
+          ui.Path()
+            ..fillType = ui.PathFillType.evenOdd
+            ..addPath(cutSolid, ui.Offset.zero),
+        );
+        clusterBounds.add(solidBounds);
       } else {
-        result.addPath(cutSolid, ui.Offset.zero);
+        final int target = overlapping.first;
+        ui.Path merged = ui.Path.combine(
+          ui.PathOperation.union,
+          clusterPaths[target],
+          cutSolid,
+        );
+        ui.Rect mergedBounds = clusterBounds[target].expandToInclude(
+          solidBounds,
+        );
+        // This piece bridges more than one previously-separate cluster
+        // (e.g. three glyphs all touching each other) — fold every other
+        // overlapping cluster into the same merge, back to front so
+        // removing one doesn't shift the index of the next.
+        for (int j = overlapping.length - 1; j >= 1; j--) {
+          final int i = overlapping[j];
+          merged = ui.Path.combine(
+            ui.PathOperation.union,
+            merged,
+            clusterPaths[i],
+          );
+          mergedBounds = mergedBounds.expandToInclude(clusterBounds[i]);
+          clusterPaths.removeAt(i);
+          clusterBounds.removeAt(i);
+        }
+        clusterPaths[target] = merged;
+        clusterBounds[target] = mergedBounds;
       }
-      placedBounds.add(solidBounds);
     }
-    return result ?? ui.Path();
+
+    if (clusterPaths.isEmpty) return ui.Path();
+    final ui.Path result = ui.Path()..fillType = ui.PathFillType.evenOdd;
+    for (final ui.Path cluster in clusterPaths) {
+      result.addPath(cluster, ui.Offset.zero);
+    }
+    return result;
   }
 
   static double _windowedT(double t, _PairGroup group, double offset) {

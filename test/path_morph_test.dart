@@ -428,6 +428,132 @@ void main() {
       );
     });
 
+    group('_solidsMinusHoles clustering (regression: merging used to union '
+        'each overlapping solid against one ever-growing global '
+        'accumulator, instead of only the local cluster it actually '
+        'overlaps — costing O(pool size × overlapping pairs) instead of '
+        'roughly O(pool size); measured on a real 2,001-character '
+        'GlyphAlignment.wholePath string: ~36s -> ~0.1s for varied '
+        'characters, and multiple minutes (killed, never finished) -> '
+        '~0.2s for the worst case of many characters tied on area)', () {
+      test('two fully-overlapping solids composite to their true union, '
+          'not just whichever was placed first', () {
+        // B's bounds sit entirely inside A's — the extreme case of overlap.
+        final List<Contour> from = <Contour>[
+          _squareContour(0, 0, 20, 20), // A
+          _squareContour(5, 5, 15, 15), // B, nested inside A.
+        ];
+        final PathMorph morph = PathMorph(from: from, to: from);
+        final ui.Path path = morph.pathAt(0);
+
+        expect(
+          path.contains(const ui.Offset(2, 2)),
+          isTrue,
+          reason: 'inside A only',
+        );
+        expect(
+          path.contains(const ui.Offset(10, 10)),
+          isTrue,
+          reason: 'inside both A and B — still solid, not a hole',
+        );
+      });
+
+      test('several disjoint solids all render, none dropped by the '
+          'cheap addPath path (regression target for the no-overlap case)', () {
+        final List<Contour> from = <Contour>[
+          _squareContour(0, 0, 10, 10),
+          _squareContour(20, 0, 30, 10),
+          _squareContour(40, 0, 50, 10),
+          _squareContour(60, 0, 70, 10),
+        ];
+        final PathMorph morph = PathMorph(from: from, to: from);
+        final ui.Path path = morph.pathAt(0);
+
+        expect(path.contains(const ui.Offset(5, 5)), isTrue);
+        expect(path.contains(const ui.Offset(25, 5)), isTrue);
+        expect(path.contains(const ui.Offset(45, 5)), isTrue);
+        expect(path.contains(const ui.Offset(65, 5)), isTrue);
+        expect(
+          path.contains(const ui.Offset(15, 5)),
+          isFalse,
+          reason: 'the gap between squares must stay empty',
+        );
+      });
+
+      test('a solid that bridges two otherwise-separate overlap clusters '
+          'merges them into one, instead of leaving the bridge solid in '
+          'its own cluster alongside two others that never join up', () {
+        // Processed in this order: A (own cluster), C (own cluster, no
+        // overlap with A), then B — which overlaps *both* A and C —
+        // exercises the "fold every other overlapping cluster into this
+        // merge" branch, not just "join the one cluster this overlaps".
+        final List<Contour> from = <Contour>[
+          _squareContour(0, 0, 12, 10), // A
+          _squareContour(20, 0, 32, 10), // C, disjoint from A.
+          _squareContour(10, 0, 22, 10), // B: overlaps both A and C.
+        ];
+        final PathMorph morph = PathMorph(from: from, to: from);
+        final ui.Path path = morph.pathAt(0);
+
+        // The whole span from A's left edge to C's right edge must be one
+        // continuous filled region once B bridges them.
+        for (final double x in <double>[2, 11, 16, 21, 30]) {
+          expect(
+            path.contains(ui.Offset(x, 5)),
+            isTrue,
+            reason: 'x=$x should be inside the bridged A+B+C region',
+          );
+        }
+      });
+
+      test('many separate holed shapes still cut their own hole correctly '
+          'after merging with an overlapping solid neighbor, not just when '
+          'processed in isolation', () {
+        // Each pair is an outer square with a real nested hole (opposite
+        // winding); the second pair's outer deliberately overlaps an
+        // unrelated plain solid, forcing that hole-cut piece through the
+        // cluster-merge path (not just the disjoint addPath path) without
+        // losing its hole.
+        final List<Contour> from = <Contour>[
+          _squareContour(0, 0, 20, 20), // outer 1
+          _holeSquareContour(5, 5, 15, 15), // hole 1
+          _squareContour(30, 0, 50, 20), // outer 2
+          _holeSquareContour(35, 5, 45, 15), // hole 2
+          _squareContour(40, 0, 60, 20), // overlaps outer 2's bounds.
+        ];
+        final PathMorph morph = PathMorph(from: from, to: from);
+        final ui.Path path = morph.pathAt(0);
+
+        expect(
+          path.contains(const ui.Offset(2, 2)),
+          isTrue,
+          reason: 'outer 1 solid region',
+        );
+        expect(
+          path.contains(const ui.Offset(10, 10)),
+          isFalse,
+          reason: 'hole 1 must stay a hole',
+        );
+        expect(
+          path.contains(const ui.Offset(32, 2)),
+          isTrue,
+          reason: 'outer 2 solid region',
+        );
+        expect(
+          path.contains(const ui.Offset(40, 10)),
+          isFalse,
+          reason:
+              'hole 2 must stay a hole even after merging with the '
+              'overlapping extra solid',
+        );
+        expect(
+          path.contains(const ui.Offset(55, 10)),
+          isTrue,
+          reason: 'the extra overlapping solid itself still renders',
+        );
+      });
+    });
+
     test('useAreaCorrectedPop makes a shrinking contour\'s visible area '
         'change roughly linearly with t, instead of quadratically', () {
       final List<Contour> from = <Contour>[_squareContour(0, 0, 10, 10)];
