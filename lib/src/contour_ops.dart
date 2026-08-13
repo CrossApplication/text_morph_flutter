@@ -466,7 +466,13 @@ CubicContour rotatedCubicContour(CubicContour contour, int shift) {
 /// Returns [contour] unchanged if [amplitude] is `0` or non-finite —
 /// `MorphOptions.selfWobbleDetour`'s own range check is `assert`-only (see
 /// there), so a `NaN`/`Infinity` amplitude reaching here in a release build
-/// would otherwise warp every point to a non-finite position.
+/// would otherwise warp every point to a non-finite position. A finite but
+/// out-of-range amplitude (also only `assert`-checked at the
+/// `MorphOptions`/[PathMorph] boundary to stay within the documented
+/// `[0, 1]`) is clamped rather than passed straight into `1 + amplitude *
+/// sin(...)` below — outside that range the wobble's per-point `scale` can
+/// go negative, inverting/self-intersecting the contour instead of merely
+/// wobbling it.
 CubicContour wobbledContourAround(
   CubicContour contour,
   Offset center,
@@ -475,11 +481,12 @@ CubicContour wobbledContourAround(
   double phase = 0.0,
 }) {
   if (amplitude == 0 || !amplitude.isFinite) return contour;
+  final double clampedAmplitude = amplitude.clamp(0.0, 1.0);
   Offset warp(Offset p) {
     final double dx = p.dx - center.dx;
     final double dy = p.dy - center.dy;
     final double angle = math.atan2(dy, dx);
-    final double scale = 1 + amplitude * math.sin(lobes * angle + phase);
+    final double scale = 1 + clampedAmplitude * math.sin(lobes * angle + phase);
     return Offset(center.dx + dx * scale, center.dy + dy * scale);
   }
 

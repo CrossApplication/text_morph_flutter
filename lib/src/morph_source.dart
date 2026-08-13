@@ -19,8 +19,11 @@ import 'path_sampling.dart';
 /// text-to-text, text-to-shape, and shape-to-shape all flow through the
 /// identical alignment/[PathMorph] pipeline.
 ///
-/// [MorphSource] itself has exactly two implementations, [TextSource] and
-/// [ShapeSource] — it is not meant to be subclassed by library users
+/// [MorphSource] has exactly two implementations library users can construct,
+/// [TextSource] and [ShapeSource] (`Morph` also has a private third one,
+/// `_InterpolatedSnapshot`, that lets an interrupted transition continue from
+/// whatever was actually on screen rather than snapping to an endpoint — see
+/// `morph.dart`) — it is not meant to be subclassed by library users
 /// (its only abstract member, [resolveElements], is `@internal` precisely
 /// because implementing it correctly depends on internal contract details
 /// —e.g. how `bounds`/`sourceText` need to be shaped for [MorphCache]'s

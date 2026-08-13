@@ -9,7 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/animation.dart' show Curve;
 import 'package:glyph_path/glyph_path.dart';
 
-import 'contour_ops.dart' show windowedT;
+import 'contour_ops.dart' show transformedContour, windowedT;
 import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
@@ -241,14 +241,14 @@ class TextMorph {
         ? MorphStyle.crossFade
         : style;
 
-    final bool canAlignByGlyph = from is TextSource && to is TextSource;
+    final bool alignByGlyph = canAlignByGlyph(from, to);
     // `alignment`'s default (`GlyphAlignment.diff`) can't be told apart from
     // an explicit choice here, so only `stagger` (whose default, `0.0`, is
     // unambiguous) gets an assertion — see the class doc's "Per-glyph
     // alignment only makes sense when both sides are TextSource" paragraph
     // for what silently happens instead when this doesn't hold.
     assert(
-      canAlignByGlyph || stagger == 0.0,
+      alignByGlyph || stagger == 0.0,
       'TextMorph.between: `stagger` has no effect unless both `from` and '
       '`to` are TextSource — it is silently ignored whenever either side is '
       'a ShapeSource.',
@@ -259,7 +259,7 @@ class TextMorph {
     // ShapeSource silently downgrades it anyway" situation `stagger` above
     // already covers.
     assert(
-      canAlignByGlyph || options.alignment != GlyphAlignment.byIndex,
+      alignByGlyph || options.alignment != GlyphAlignment.byIndex,
       'TextMorph.between: `options.alignment: GlyphAlignment.byIndex` has no '
       'effect unless both `from` and `to` are TextSource — it is silently '
       'downgraded to `GlyphAlignment.wholePath` whenever either side is a '
@@ -269,7 +269,7 @@ class TextMorph {
         fromGlyphs.length > _maxAlignedGlyphSlots ||
         toGlyphs.length > _maxAlignedGlyphSlots;
     final List<_Slot> slots =
-        canAlignByGlyph &&
+        alignByGlyph &&
             options.alignment != GlyphAlignment.wholePath &&
             !tooManyGlyphsForPerGlyphSlots
         ? _buildAlignedSlots(
@@ -278,8 +278,13 @@ class TextMorph {
             effectiveStyle,
             options,
             stagger,
-            from.font,
-            to.font,
+            // Safe: `alignByGlyph` (from `canAlignByGlyph`) guarantees both
+            // are `TextSource` here. Routing that check through a shared
+            // static method (rather than an inline `from is TextSource`
+            // test) means the compiler can no longer promote `from`/`to`
+            // itself, hence the explicit cast.
+            (from as TextSource).font,
+            (to as TextSource).font,
             resolvedFromFontSize,
             fontSize,
             cache,
@@ -306,6 +311,18 @@ class TextMorph {
       idlePulseAmount: options.idlePulseAmount,
     );
   }
+
+  /// Whether [from]/[to] can be aligned glyph-by-glyph rather than as a
+  /// single whole-path shape — true only when both are [TextSource]. Per-
+  /// glyph-only knobs ([stagger], `options.alignment: GlyphAlignment.byIndex`
+  /// in [between]) silently have no effect otherwise; see [between]'s
+  /// asserts. Exposed so a caller composing its own [MorphSource] (as
+  /// `Morph` does for an interrupted transition's snapshot) can pre-empt
+  /// those asserts by degrading its own request the same way [between]
+  /// already degrades internally, using the exact same rule rather than a
+  /// second, hand-copied `is TextSource` check that could drift out of sync.
+  static bool canAlignByGlyph(MorphSource from, MorphSource to) =>
+      from is TextSource && to is TextSource;
 
   /// Above this many glyphs on either side, [GlyphAlignment.diff]'s O(n·m)
   /// edit-distance table (see [_diffAlignment]) is expensive enough to jank
@@ -563,7 +580,13 @@ class TextMorph {
   /// font size. [pathAt]/[frameAt] always center their result around `x =
   /// 0` regardless of alignment; this is what [Morph] reads to place
   /// that centered result within its box under a non-center [TextAlign].
-  double widthAt(double t) => _lerp(_fromWidth, _toWidth, t);
+  ///
+  /// Like [pathAt]/[frameAt], a non-finite `t` settles to the nearest
+  /// endpoint (see [windowedT]) rather than propagating NaN/Infinity — this
+  /// is a public entry point a caller with their own `CustomPainter` can
+  /// drive directly, and its result can reach `canvas.translate`.
+  double widthAt(double t) =>
+      _lerp(_fromWidth, _toWidth, windowedT(t, 0.0, 1.0));
 
   /// The interpolated block height at `t` — `lerp(fromHeight, toHeight, t)`,
   /// where `fromHeight`/`toHeight` come from `from`/`to`'s own
@@ -573,7 +596,13 @@ class TextMorph {
   /// (never re-centering vertically the way they self-center horizontally
   /// around `x = 0`); this is what [Morph] reads to center that
   /// content vertically within its box.
-  double heightAt(double t) => _lerp(_fromHeight, _toHeight, t);
+  ///
+  /// Like [pathAt]/[frameAt], a non-finite `t` settles to the nearest
+  /// endpoint (see [windowedT]) rather than propagating NaN/Infinity — this
+  /// is a public entry point a caller with their own `CustomPainter` can
+  /// drive directly, and its result can reach `canvas.translate`.
+  double heightAt(double t) =>
+      _lerp(_fromHeight, _toHeight, windowedT(t, 0.0, 1.0));
 
   /// Returns the interpolated string outline at `t`, where `t = 0`
   /// reproduces `from` and `t = 1` reproduces `to`, both horizontally
@@ -765,7 +794,13 @@ class TextMorph {
     } else if (placedBounds.any(
       (ui.Rect placed) => placed.overlaps(pieceBounds),
     )) {
-      result = ui.Path.combine(ui.PathOperation.union, existing, piece);
+      // `Path.combine` doesn't carry either input's `fillType` over to its
+      // result — reassert `evenOdd` here too, or a later non-overlapping
+      // piece spliced in below via `addPath` (which governs itself by
+      // whatever `fillType` `existing` already has) could have its own
+      // holes silently filled in.
+      result = ui.Path.combine(ui.PathOperation.union, existing, piece)
+        ..fillType = ui.PathFillType.evenOdd;
     } else {
       existing.addPath(piece, ui.Offset.zero);
       result = existing;
@@ -828,10 +863,41 @@ class TextMorph {
   /// into the underlying contours), so a snapshot taken while the pulse is
   /// mid-swing is a close, not pixel-exact, match for what was on screen at
   /// that instant.
-  List<GlyphPathResult> currentGlyphsAt(double t) {
-    return <GlyphPathResult>[
+  ///
+  /// [scale] uniformly rescales every returned glyph about the origin —
+  /// used by `Morph`'s interrupted-transition snapshot to adapt this
+  /// mid-flight shape to a `fontSize` that changed in the same widget update
+  /// that triggered the interruption, without that caller needing its own
+  /// access to [Contour] internals. A non-finite [scale] (e.g. from a caller
+  /// dividing by a `fontSize` of `0`) is treated as `1.0` rather than
+  /// propagating Infinity/NaN into every glyph's geometry.
+  List<GlyphPathResult> currentGlyphsAt(double t, {double scale = 1.0}) {
+    final List<GlyphPathResult> glyphs = <GlyphPathResult>[
       for (final _Slot slot in _slots) _slotGlyphAt(slot, slot.windowed(t)),
     ];
+    if (scale == 1.0 || !scale.isFinite) return glyphs;
+    return <GlyphPathResult>[
+      for (final GlyphPathResult g in glyphs) _scaledGlyph(g, scale),
+    ];
+  }
+
+  static GlyphPathResult _scaledGlyph(GlyphPathResult glyph, double factor) {
+    return GlyphPathResult(
+      contours: <Contour>[
+        for (final Contour c in glyph.contours) _scaledContour(c, factor),
+      ],
+      positionX: glyph.positionX * factor,
+      advanceWidth: glyph.advanceWidth * factor,
+      bounds: const GlyphBounds.zero(),
+      sourceText: glyph.sourceText,
+    );
+  }
+
+  static Contour _scaledContour(Contour contour, double factor) {
+    return transformedContour(
+      contour,
+      (List<PathCommand> c) => c.scale(factor),
+    );
   }
 
   static GlyphPathResult _slotGlyphAt(_Slot slot, double effectiveT) {

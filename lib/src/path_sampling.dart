@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:glyph_path/glyph_path.dart';
+import 'package:meta/meta.dart';
 
 /// Hard cap on sampled vertices per sub-path, regardless of [sampleSpacing]
 /// or the sub-path's length — see [contoursFromPath].
@@ -61,6 +62,11 @@ const int _maxContoursFromPath = 500;
 ///
 /// Throws [ArgumentError] if [sampleSpacing] isn't a positive, finite
 /// number.
+///
+/// Not exported from `text_morph_flutter.dart`; `@internal` documents that
+/// it's a package-internal helper (used by [ShapeSource.fromPath]) rather
+/// than public API left unmarked by oversight.
+@internal
 List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
   if (!sampleSpacing.isFinite || sampleSpacing <= 0) {
     throw ArgumentError.value(

@@ -13,7 +13,6 @@ import 'package:glyph_path/glyph_path.dart' hide TextAlign;
 // `_resolveLineAlign`), not Flutter's richer one.
 import 'package:glyph_path/glyph_path.dart' as gp show TextAlign;
 
-import 'contour_ops.dart';
 import 'morph_cache.dart';
 import 'morph_options.dart';
 import 'morph_source.dart';
@@ -60,7 +59,8 @@ class Morph extends StatefulWidget {
     this.announceChanges = false,
     this.cache,
     this.textAlign = TextAlign.center,
-  }) : assert(strokeWidth > 0, 'strokeWidth must be positive'),
+  }) : assert(fontSize > 0, 'fontSize must be positive'),
+       assert(strokeWidth > 0, 'strokeWidth must be positive'),
        assert(
          highContrastStrokeWidth == null || highContrastStrokeWidth > 0,
          'highContrastStrokeWidth must be positive',
@@ -425,7 +425,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // only reaches `_buildAlignedSlots` when both sides are `TextSource`, so
     // this changes no rendered output, only avoids asserting on a case the
     // assert isn't meant to catch.
-    final bool canAlignByGlyph = from is TextSource && to is TextSource;
+    final bool canAlignByGlyph = TextMorph.canAlignByGlyph(from, to);
     return TextMorph.between(
       from: from,
       to: to,
@@ -992,42 +992,28 @@ class _InterpolatedSnapshot extends MorphSource {
     // source baked in — see `TextSource.resolveElements`) is already frozen
     // at `_t`, so there are no lines left to (re-)align; `textAlign` is
     // ignored, the same way `ShapeSource` ignores it.
-    final List<GlyphPathResult> glyphs = _morph.currentGlyphsAt(_t);
-    if (fontSize == _fontSize) return glyphs;
-    // `fontSize` differs from the size this snapshot's geometry was baked
-    // at — e.g. `Morph.fontSize` changed in the very same widget
-    // update that triggered this interruption. Rescale uniformly about the
-    // origin so it drops in at the same relative size the rest of
-    // `TextMorph.between`'s pipeline expects, the same way `ShapeSource`
-    // fits contours authored in unrelated units.
-    final double factor = fontSize / _fontSize;
-    return <GlyphPathResult>[
-      for (final GlyphPathResult g in glyphs) _scaled(g, factor),
-    ];
+    //
+    // `fontSize` can differ from the size this snapshot's geometry was baked
+    // at — e.g. `Morph.fontSize` changed in the very same widget update that
+    // triggered this interruption — so `currentGlyphsAt`'s `scale` rescales
+    // uniformly about the origin, the same way `ShapeSource` fits contours
+    // authored in unrelated units. `Morph`'s constructor asserts
+    // `fontSize > 0`, but that compiles out in release builds, so
+    // `currentGlyphsAt` falls back to unscaled rather than let a non-finite
+    // factor (from a violated precondition upstream) poison every glyph's
+    // geometry.
+    return _morph.currentGlyphsAt(
+      _t,
+      scale: fontSize == _fontSize ? 1.0 : fontSize / _fontSize,
+    );
   }
 
   @override
   double referenceHeight(double fontSize) {
     final double height = _morph.heightAt(_t);
-    return fontSize == _fontSize ? height : height * (fontSize / _fontSize);
-  }
-
-  static GlyphPathResult _scaled(GlyphPathResult glyph, double factor) {
-    return GlyphPathResult(
-      contours: <Contour>[
-        for (final Contour c in glyph.contours) _scaledContour(c, factor),
-      ],
-      positionX: glyph.positionX * factor,
-      advanceWidth: glyph.advanceWidth * factor,
-      bounds: const GlyphBounds.zero(),
-      sourceText: glyph.sourceText,
-    );
-  }
-
-  static Contour _scaledContour(Contour contour, double factor) {
-    return transformedContour(
-      contour,
-      (List<PathCommand> c) => c.scale(factor),
-    );
+    if (fontSize == _fontSize) return height;
+    // See `resolveElements`'s identical guard just above.
+    final double factor = fontSize / _fontSize;
+    return factor.isFinite ? height * factor : height;
   }
 }

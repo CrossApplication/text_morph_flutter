@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 
 import 'package:glyph_path/glyph_path.dart';
 import 'package:glyph_path_flutter/glyph_path_flutter.dart';
+import 'package:meta/meta.dart';
 
 import 'contour_ops.dart';
 
@@ -1018,6 +1019,15 @@ class PathMorph {
     double holeAreaRatioThreshold,
     Map<Contour, CubicContour> cubicCache,
   ) {
+    // `MorphOptions.holeAreaRatioThreshold`'s own `[0, 1]` range check is
+    // `assert`-only, so an out-of-range value reaching here in a release
+    // build is clamped rather than passed straight into the `>=` comparison
+    // below — e.g. a negative threshold would otherwise make every
+    // opposite-winding nested contour classify as a hole regardless of its
+    // relative area.
+    final double clampedThreshold = holeAreaRatioThreshold.isFinite
+        ? holeAreaRatioThreshold.clamp(0.0, 1.0)
+        : 0.02;
     final int n = contours.length;
     final List<double> areas = <double>[
       for (final Contour c in contours) c.signedArea.abs(),
@@ -1048,7 +1058,7 @@ class PathMorph {
       isHole[i] =
           nearestParentArea != null &&
           (nearestParentArea == 0 ||
-              areas[i] / nearestParentArea >= holeAreaRatioThreshold);
+              areas[i] / nearestParentArea >= clampedThreshold);
     }
     return isHole;
   }
@@ -1589,6 +1599,11 @@ class _ContourGeometry {
 
 /// Builds a [ui.Path] from a set of [contours] by wrapping them in a
 /// degenerate one-glyph [TextPathResult].
+///
+/// Not exported from `text_morph_flutter.dart`; `@internal` documents that
+/// it's a package-internal helper rather than public API left unmarked by
+/// oversight.
+@internal
 ui.Path pathForContours(List<Contour> contours) {
   final GlyphPathResult glyph = GlyphPathResult(
     contours: contours,
