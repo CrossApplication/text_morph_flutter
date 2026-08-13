@@ -224,6 +224,15 @@ class MorphOptions {
   /// stay in sync with. Note this is a uniform resize — a shape similar to
   /// itself, not a genuinely different intermediate form; see
   /// [selfWobbleDetour] for that.
+  ///
+  /// Unlike this class's other numeric fields, this has no assert-based
+  /// range check of its own (including at `const` construction — see
+  /// `TextMorph`'s tests for why a `NaN` value specifically needs to stay
+  /// constructible rather than throwing). `sin(pi * t)` stays within `[0, 1]`
+  /// for `t` in `[0, 1]`, so a value smaller than `-1.0` would otherwise push
+  /// the scale factor negative — inverting the glyph at the animation
+  /// midpoint rather than shrinking it; `TextMorph` clamps defensively at
+  /// the point it's applied instead of rejecting it here.
   final double idlePulseAmount;
 
   /// Warps every matched contour pair into a genuinely different, wavy

@@ -403,7 +403,14 @@ class _MaxHeap {
   int targetCount,
 ) {
   assert(a.segments.length == b.segments.length);
-  final int n = a.segments.length;
+  // The assert above is stripped in release builds; a future caller that
+  // violates this precondition would otherwise index the shorter side's
+  // `segments` out of range once `i` reaches its length. Falling back to
+  // the shorter side's own count trades "wrong output for a contract
+  // violation" for "no crash for a contract violation" — the only
+  // guarantee this defends, since there's no meaningful "correct" result
+  // once the lengths actually differ.
+  final int n = math.min(a.segments.length, b.segments.length);
   if (n == 0 || n >= targetCount) return (a, b);
 
   final int extra = targetCount - n;

@@ -660,6 +660,37 @@ void main() {
       expect(bounds.height.isFinite, isTrue);
     });
 
+    test('a large-magnitude negative idlePulseAmount is clamped to -1.0 '
+        'instead of inverting the glyph at the animation midpoint '
+        '(regression: idlePulseAmount has no assert-based range check of '
+        'its own — unlike this class\'s other numeric fields — so an '
+        'out-of-range value reaching _pulseScale in a release build used to '
+        'push the 1 + idlePulseAmount * sin(pi * t) scale factor negative, '
+        'mirroring and enlarging every glyph point around its bounding-box '
+        'center instead of merely shrinking it)', () {
+      final TextMorph pulsing = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        options: const MorphOptions(idlePulseAmount: -5.0),
+      );
+      final TextMorph still = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+      );
+
+      // Clamped to -1.0, the scale factor collapses to 0 at t=0.5 (the sine
+      // term's peak), so bounds shrink toward a point instead of growing
+      // ~4x larger (an unclamped -5.0's mirrored-and-enlarged result).
+      final ui.Rect stillMid = still.pathAt(0.5).getBounds();
+      final ui.Rect pulsingMid = pulsing.pathAt(0.5).getBounds();
+      expect(pulsingMid.width, lessThan(stillMid.width));
+      expect(pulsingMid.height, lessThan(stillMid.height));
+    });
+
     test('a non-finite stagger degrades to no stagger instead of corrupting '
         'slot timing (regression: stagger\'s [0, 1] contract used to be '
         'enforced only by an assert in TextMorph.between, which compiles '

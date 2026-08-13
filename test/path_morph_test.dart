@@ -1319,6 +1319,43 @@ void main() {
               'non-degenerate shape',
         );
       }, timeout: const Timeout(Duration(seconds: 15)));
+
+      test('a lopsided pool with far more contours on one side than the '
+          'other still caps the total pair count, not only the matched-pair '
+          'count (regression: only matched pairs were capped before; the '
+          'unmatched remainder — grown/shrunk from a centroid — was still '
+          'carried into every returned contoursAt()/pathAt() call, so a '
+          'pool this lopsided used to make every animation frame rebuild a '
+          'native Path per leftover contour instead of a bounded number)', () {
+        const int fromCount = 10000;
+        final List<Contour> from = <Contour>[
+          for (int i = 0; i < fromCount; i++)
+            _squareContour(
+              i * 3.0,
+              0,
+              i * 3.0 + 1,
+              1.0 + i * 0.001, // slightly different areas, no ties.
+            ),
+        ];
+        final List<Contour> to = <Contour>[_squareContour(0, 10, 12, 22)];
+
+        final PathMorph morph = PathMorph(from: from, to: to);
+
+        expect(
+          morph.contoursAt(0.5).length,
+          lessThan(fromCount ~/ 2),
+          reason:
+              'the leftover unmatched "from" contours must be truncated '
+              'to a bounded count, not carried through one-for-one',
+        );
+        expect(
+          morph.pathAt(0.5).getBounds().isEmpty,
+          isFalse,
+          reason:
+              'a mid-flight frame should still composite to a '
+              'non-degenerate shape',
+        );
+      }, timeout: const Timeout(Duration(seconds: 15)));
     });
 
     group('oversized single contour', () {

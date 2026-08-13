@@ -931,16 +931,16 @@ class PathMorph {
 
     return <_ContourPair>[
       ..._pairGroup(
-        fromSolid,
-        toSolid,
+        _cappedGroupSize(fromSolid),
+        _cappedGroupSize(toSolid),
         _PairGroup.solid,
         selfWobbleDetour,
         wobbleRandom,
         cubicCache,
       ),
       ..._pairGroup(
-        fromHoles,
-        toHoles,
+        _cappedGroupSize(fromHoles),
+        _cappedGroupSize(toHoles),
         _PairGroup.hole,
         selfWobbleDetour,
         wobbleRandom,
@@ -948,6 +948,29 @@ class PathMorph {
       ),
     ];
   }
+
+  /// Hard cap on how many contours from one side of one role group ever
+  /// reach [_pairGroup], matched or not.
+  ///
+  /// [_maxMatchedPairsPerGroup] only bounds the *matched* pairs that pay
+  /// [alignContourPair]/[_shapeDissimilarity]'s full cost; the unmatched
+  /// remainder (see [_pairGroup]'s `unmatchedFrom`/`unmatchedTo` handling)
+  /// was previously unbounded, so a caller-supplied pool far beyond typical
+  /// use still produced one `_ContourPair` per leftover contour — each
+  /// rebuilt into a native `ui.Path` every animation frame by [pathAt], and
+  /// each counted again by [_solidsMinusHoles]'s O(solids²) bounds-overlap
+  /// scan. Truncating here — [fromSorted]/[toSorted] are already
+  /// descending-area and [_splitByRole] preserves that order, so this keeps
+  /// the largest, most visually significant contours — bounds the total
+  /// pair count (matched and unmatched combined) the same way
+  /// [_maxVerticesPerContour] bounds one contour's own vertex count: drop
+  /// the least significant excess rather than hang. Matches
+  /// [_maxMatchedPairsPerGroup]'s value for the same "large, round,
+  /// comfortably above real use" reasoning.
+  static List<Contour> _cappedGroupSize(List<Contour> group) =>
+      group.length <= _maxMatchedPairsPerGroup
+      ? group
+      : group.sublist(0, _maxMatchedPairsPerGroup);
 
   /// Returns the [CubicContour] for [c], reusing [cache]'s entry if one from
   /// an earlier call within the same [PathMorph] construction already

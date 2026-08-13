@@ -242,6 +242,9 @@ class TextMorph {
         : style;
 
     final bool alignByGlyph = canAlignByGlyph(from, to);
+    final bool tooManyGlyphsForPerGlyphSlots =
+        fromGlyphs.length > _maxAlignedGlyphSlots ||
+        toGlyphs.length > _maxAlignedGlyphSlots;
     // `alignment`'s default (`GlyphAlignment.diff`) can't be told apart from
     // an explicit choice here, so only `stagger` (whose default, `0.0`, is
     // unambiguous) gets an assertion — see the class doc's "Per-glyph
@@ -265,9 +268,27 @@ class TextMorph {
       'downgraded to `GlyphAlignment.wholePath` whenever either side is a '
       'ShapeSource.',
     );
-    final bool tooManyGlyphsForPerGlyphSlots =
-        fromGlyphs.length > _maxAlignedGlyphSlots ||
-        toGlyphs.length > _maxAlignedGlyphSlots;
+    // Even when both sides are TextSource, per-glyph slots (and therefore
+    // `stagger`/`GlyphAlignment.byIndex`) are skipped once either side
+    // exceeds `_maxAlignedGlyphSlots` — the same silent downgrade to
+    // `wholePath` as the source-type mismatch above, so it gets the same
+    // debug-mode signal instead of only being discoverable by reading
+    // `_buildAlignedSlots`'s call site.
+    assert(
+      !tooManyGlyphsForPerGlyphSlots || stagger == 0.0,
+      'TextMorph.between: `stagger` has no effect once either `from` or `to` '
+      'exceeds $_maxAlignedGlyphSlots glyphs — it is silently ignored when '
+      'per-glyph slots fall back to `GlyphAlignment.wholePath` for '
+      'performance.',
+    );
+    assert(
+      !tooManyGlyphsForPerGlyphSlots ||
+          options.alignment != GlyphAlignment.byIndex,
+      'TextMorph.between: `options.alignment: GlyphAlignment.byIndex` has no '
+      'effect once either `from` or `to` exceeds $_maxAlignedGlyphSlots '
+      'glyphs — it is silently downgraded to `GlyphAlignment.wholePath` for '
+      'performance.',
+    );
     final List<_Slot> slots =
         alignByGlyph &&
             options.alignment != GlyphAlignment.wholePath &&
@@ -927,17 +948,26 @@ class TextMorph {
   }
 
   double _pulseScale(double t) {
-    // `idlePulseAmount` has no assert-based range check of its own (unlike
-    // `MorphOptions`' other numeric fields), so a non-finite value reaching
-    // here would otherwise scale every glyph point to a non-finite position.
-    // `t` gets the same guard: `pathAt`/`frameAt` are public entry points a
-    // caller with their own CustomPainter can drive directly, so a
-    // caller-supplied non-finite `t` shouldn't propagate into glyph geometry
-    // either, the same as a bad `idlePulseAmount` doesn't.
+    // Non-finite values reaching here would otherwise scale every glyph
+    // point to a non-finite position. `t` gets the same guard:
+    // `pathAt`/`frameAt` are public entry points a caller with their own
+    // CustomPainter can drive directly, so a caller-supplied non-finite `t`
+    // shouldn't propagate into glyph geometry either, the same as a bad
+    // `idlePulseAmount` doesn't.
     if (_idlePulseAmount == 0.0 || !_idlePulseAmount.isFinite || !t.isFinite) {
       return 1.0;
     }
-    return 1.0 + _idlePulseAmount * math.sin(math.pi * t);
+    // `idlePulseAmount`'s own `>= -1.0` range check (`MorphOptions`'s
+    // constructor assert) is stripped in release builds, so an
+    // out-of-range value reaching here is clamped rather than passed
+    // straight into the scale factor below — otherwise a large-magnitude
+    // negative value would push `1 + idlePulseAmount * sin(pi * t)`
+    // negative, inverting every glyph point around its bounding-box center
+    // at the animation midpoint instead of merely shrinking it.
+    final double clampedAmount = _idlePulseAmount < -1.0
+        ? -1.0
+        : _idlePulseAmount;
+    return 1.0 + clampedAmount * math.sin(math.pi * t);
   }
 
   // Positions a glyph outline at [x] (its horizontal offset within the

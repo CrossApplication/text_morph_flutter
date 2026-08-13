@@ -534,6 +534,19 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         _color.changed(resolvedColor) ||
         _strokeColor.changed(resolvedStrokeColor) ||
         _strokeWidth.changed(resolvedStrokeWidth);
+    // Mirrors `_buildMorph`'s own `canAlignByGlyph` check for whatever
+    // `from`/`to` `_rebuildFor` is about to build against, without waiting
+    // for `_rebuildFor` to compute them: while a transition is actively
+    // interrupted, `from` is always an `_InterpolatedSnapshot` — never a
+    // `TextSource` regardless of `widget.target`'s type (see `_buildMorph`'s
+    // comment) — so `stagger` never affects geometry there either. At rest
+    // (not interrupting, and — since `geometryChanged` folds in
+    // `targetChanged` below — not yet known to be starting a new
+    // transition), `from` would be `_displayedTarget`, which equals
+    // `widget.target` whenever `targetChanged` is false, so checking
+    // `widget.target`'s own type is equivalent to checking both sides.
+    final bool staggerAffectsGeometry =
+        !_controller.isAnimating && widget.target is TextSource;
     // Everything here except `colorChanged` affects the geometry `_morph`
     // bakes in; `colorChanged` alone (see `_rebuildFor`) doesn't need a new
     // `_morph` — `_MorphPainter` reads color/stroke fields independently at
@@ -544,7 +557,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         fontSizeChanged ||
         lineAlignChanged ||
         widget.style != oldWidget.style ||
-        widget.stagger != oldWidget.stagger ||
+        (staggerAffectsGeometry && widget.stagger != oldWidget.stagger) ||
         widget.options != oldWidget.options ||
         // Swapping the `MorphCache` instance itself (compared by identity —
         // `MorphCache` has no `==` override) only takes effect once
