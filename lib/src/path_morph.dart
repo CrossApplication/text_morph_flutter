@@ -264,6 +264,20 @@ class PathMorph {
   /// just the one malformed contour.
   static Contour _boundedContour(Contour contour, int maxVertices) {
     final Contour candidate = _preStridedIfOversized(contour);
+    if (!_isWellFormedCommands(candidate.commands)) {
+      // `cubicContourFromContour` throws for a contour that's empty,
+      // doesn't start with `MoveTo`, or contains a second `MoveTo`
+      // mid-stream — true by construction for every `Contour` `glyph_path`
+      // or `contoursFromPath` produces, but not guaranteed for a
+      // hand-rolled `Contour` a caller hands to `ShapeSource`'s primary
+      // constructor directly (e.g. their own SVG path data parser emitting
+      // an empty `<path d=""/>`, or an unterminated sub-path). Degrading to
+      // a degenerate zero-area point here — the same "don't be exact, just
+      // don't crash" trade-off `_sanitizedCubicContour` already makes for
+      // non-finite coordinates — keeps that throw from escaping
+      // `PathMorph`'s constructor.
+      return _degenerateContourAt(_firstMoveToOrZero(candidate.commands));
+    }
     final bool needsSanitizing = _hasNonFiniteCoordinate(candidate.commands);
     if (!needsSanitizing) {
       final CubicContour cubic = cubicContourFromContour(candidate);
@@ -302,6 +316,37 @@ class PathMorph {
         computeWindingResult(picked);
     return Contour(
       commands: picked,
+      winding: w.winding,
+      signedArea: w.signedArea,
+    );
+  }
+
+  // Structural precondition of `cubicContourFromContour` — see
+  // `_boundedContour`'s use of this to avoid triggering its `ArgumentError`.
+  static bool _isWellFormedCommands(List<PathCommand> commands) {
+    if (commands.isEmpty || commands.first is! MoveTo) return false;
+    for (final PathCommand cmd in commands.skip(1)) {
+      if (cmd is MoveTo) return false;
+    }
+    return true;
+  }
+
+  static ui.Offset _firstMoveToOrZero(List<PathCommand> commands) {
+    for (final PathCommand cmd in commands) {
+      if (cmd is MoveTo) return ui.Offset(cmd.x, cmd.y);
+    }
+    return ui.Offset.zero;
+  }
+
+  static Contour _degenerateContourAt(ui.Offset point) {
+    final List<PathCommand> commands = <PathCommand>[
+      MoveTo(point.dx, point.dy),
+      ClosePath(),
+    ];
+    final ({WindingDirection winding, double signedArea}) w =
+        computeWindingResult(commands);
+    return Contour(
+      commands: commands,
       winding: w.winding,
       signedArea: w.signedArea,
     );
@@ -1157,14 +1202,15 @@ class PathMorph {
       }
       if (bestI == -1 || bestJ == -1) {
         // `_sanitizedArea`/`_sanitizedOffset` (used to build `fromAreas`/
-        // `toAreas`/`fromCentroids`/`toCentroids` above) guarantee every
-        // `cost[i][j]` is finite, and `best` starts at `double.infinity`,
-        // so the inner loop above always finds at least one candidate
-        // cheaper than `best` whenever it has at least one unused `(i, j)`
-        // to consider — which, this deep into the `for (iter < k)` loop, it
-        // always does. This is therefore unreachable today; kept as a
-        // guard against indexing with the `-1` sentinel rather than
-        // trusting that invariant to hold forever.
+        // `toAreas`/`fromCentroids`/`toCentroids` above) only guarantee
+        // finite *inputs* to `_pairCost` — they don't bound magnitude, so a
+        // caller-supplied contour with finite-but-astronomical coordinates
+        // (e.g. ~1e200) can still overflow `_pairCost`'s squared-distance
+        // term to `double.infinity`. If every remaining candidate does that,
+        // the strict `cost[i][j] < best` check never fires even once, and
+        // this branch — not just an indexing guard for an invariant that
+        // always holds — is what keeps `bestI`/`bestJ` from staying `-1`.
+        // The arbitrary pairing below is a safe fallback either way.
         bestI = fromUsed.indexOf(false);
         bestJ = toUsed.indexOf(false);
       }

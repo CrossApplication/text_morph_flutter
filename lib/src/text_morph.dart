@@ -553,7 +553,16 @@ class TextMorph {
     ui.Path? local = _localShapeUnionAt(t);
     for (final _Slot slot in _slots) {
       if (slot.mode != _RenderMode.crossFade) continue;
-      final ui.Path glyphLocal = slot.localPathAt(slot.windowed(t), 1.0);
+      final double effectiveT = slot.windowed(t);
+      // Matches `frameAt`'s cross-fade handling below — a cross-fade slot
+      // still breathes with `MorphOptions.idlePulseAmount` mid-transition,
+      // same as a shape-mode slot; hardcoding `1.0` here (as this used to)
+      // silently dropped the pulse for every cross-faded glyph in a
+      // `pathAt`-only caller's rendering.
+      final ui.Path glyphLocal = slot.localPathAt(
+        effectiveT,
+        _pulseScale(effectiveT),
+      );
       local = local == null ? glyphLocal : _unionInto(local, glyphLocal);
     }
     if (local == null) return ui.Path();

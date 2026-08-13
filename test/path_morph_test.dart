@@ -122,6 +122,33 @@ void main() {
       expect(shrinking.pathAt(-0.2).getBounds().right, greaterThan(10));
     });
 
+    test('a structurally malformed caller-supplied Contour (empty commands, '
+        'or not starting with MoveTo) degrades to a degenerate contour '
+        'instead of crashing (regression: cubicContourFromContour throws '
+        'ArgumentError for either case, and nothing caught it between a '
+        'hand-rolled ShapeSource(List<Contour>) contour and PathMorph\'s '
+        'constructor)', () {
+      const Contour empty = Contour(
+        commands: <PathCommand>[],
+        winding: WindingDirection.clockwise,
+        signedArea: 0,
+      );
+      final Contour missingLeadingMoveTo = Contour(
+        commands: _squareContour(0, 0, 10, 10).commands.reversed.toList(),
+        winding: WindingDirection.clockwise,
+        signedArea: 0,
+      );
+      final Contour square = _squareContour(0, 0, 10, 10);
+
+      expect(
+        () => PathMorph(
+          from: <Contour>[empty, missingLeadingMoveTo],
+          to: <Contour>[square],
+        ),
+        returnsNormally,
+      );
+    });
+
     test('a contour missing from "to" shrinks to a point by t=1', () {
       final List<Contour> from = <Contour>[
         _squareContour(0, 0, 10, 10),

@@ -614,6 +614,35 @@ void main() {
       expect(pulsingMid.height, greaterThan(stillMid.height));
     });
 
+    test('idlePulseAmount also bulges a cross-faded glyph under pathAt, not '
+        "just frameAt (regression: pathAt's cross-fade contribution used to "
+        'hardcode scale 1.0, silently dropping the pulse for any pathAt-only '
+        'caller — e.g. a custom CustomPainter — while frameAt applied it '
+        'correctly for the same slot)', () {
+      final TextMorph pulsing = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+        options: const MorphOptions(idlePulseAmount: 0.2),
+      );
+      final TextMorph still = TextMorph(
+        font: font,
+        from: 'cat',
+        to: 'cart',
+        fontSize: _fontSize,
+        style: MorphStyle.crossFade,
+      );
+
+      expect(pulsing.pathAt(0).getBounds(), still.pathAt(0).getBounds());
+      expect(pulsing.pathAt(1).getBounds(), still.pathAt(1).getBounds());
+      final ui.Rect stillMid = still.pathAt(0.5).getBounds();
+      final ui.Rect pulsingMid = pulsing.pathAt(0.5).getBounds();
+      expect(pulsingMid.width, greaterThan(stillMid.width));
+      expect(pulsingMid.height, greaterThan(stillMid.height));
+    });
+
     test('a non-finite idlePulseAmount degrades to no pulse instead of '
         'scaling glyphs to a non-finite position (regression: idlePulseAmount '
         "has no assert-based range check of its own, unlike MorphOptions' "

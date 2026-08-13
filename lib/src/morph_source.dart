@@ -169,7 +169,16 @@ class TextSource extends MorphSource {
 
   @override
   double referenceHeight(double fontSize) {
-    final int lineCount = _layout(fontSize).lines.length;
+    // Without `maxWidth`, line breaks come only from explicit `\n`s, so the
+    // line count is knowable without running a full layout — worth it since
+    // `resolveElements` above already runs one for the same fontSize/source,
+    // and re-running it here would double this source's layout cost for no
+    // reason beyond a length. Mirroring is skipped too: `_mirroredForRtl`
+    // reverses each line's own runes but preserves `\n` placement, so it
+    // never changes how many lines `text` splits into.
+    final int lineCount = maxWidth == null
+        ? _bounded(text).split('\n').length
+        : _layout(fontSize).lines.length;
     final double scale = fontSize / font.unitsPerEm;
     final double ascender = font.ascender * scale;
     final double descender = font.descender * scale;
@@ -193,12 +202,39 @@ class TextSource extends MorphSource {
     double fontSize, {
     TextAlign alignment = TextAlign.left,
   }) {
+    final String bounded = _bounded(text);
     return TextLayout(font).layout(
-      rtlScript ? _mirroredForRtl(text) : text,
+      rtlScript ? _mirroredForRtl(bounded) : bounded,
       fontSize: fontSize,
       maxWidth: maxWidth,
       alignment: alignment,
     );
+  }
+
+  /// Hard cap on how many UTF-16 code units of [text] this source lays
+  /// out, regardless of how long [text] actually is — mirrors
+  /// [ShapeSource]'s `_maxContours`. Set to exactly [TextLayout.layout]'s
+  /// own documented ceiling: passing more than 4096 UTF-16 code units
+  /// throws an `ArgumentError` from inside `glyph_path` itself, uncaught by
+  /// [resolveElements]/[referenceHeight] — so without this, an
+  /// externally-sourced [text] longer than that crashes [TextMorph.between]
+  /// outright, before [TextMorph]'s own `_maxAlignedGlyphSlots`/
+  /// `_maxDiffAlignmentGlyphs` ceilings (which only bound cost, and only
+  /// once a layout has already succeeded) ever come into play. Excess
+  /// characters are dropped rather than laid out and discarded.
+  static const int _maxCharacters = 4096;
+
+  static String _bounded(String text) {
+    if (text.length <= _maxCharacters) return text;
+    String truncated = text.substring(0, _maxCharacters);
+    // Don't leave a lone leading UTF-16 surrogate dangling at the cut
+    // point — drop it along with whatever trailing half it was paired
+    // with, rather than hand the font shaper an ill-formed code unit.
+    final int lastUnit = truncated.codeUnitAt(truncated.length - 1);
+    if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+      truncated = truncated.substring(0, truncated.length - 1);
+    }
+    return truncated;
   }
 
   // Reverses each line's rune order (line breaks stay in place — only the

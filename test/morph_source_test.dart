@@ -267,6 +267,19 @@ void main() {
       );
     });
 
+    test('an externally-sourced text far longer than any real UI string '
+        'is truncated before layout instead of laying out its full length '
+        '(regression: unlike ShapeSource, TextSource had no cap of its '
+        'own, so resolveElements/referenceHeight ran a full layout pass at '
+        'whatever length the caller handed in)', () {
+      final TextSource source = TextSource(font: font, text: 'a' * 100000);
+      final List<GlyphPathResult> elements = source.resolveElements(
+        _fontSize,
+        textAlign: TextAlign.left,
+      );
+      expect(elements.length, lessThan(100000));
+    });
+
     test('referenceHeight overrides MorphSource\'s bare-fontSize default '
         'with the real ascender/descender-based single-line height', () {
       final double scale = _fontSize / font.unitsPerEm;

@@ -440,9 +440,10 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         _color.changed(resolvedColor) ||
         _strokeColor.changed(resolvedStrokeColor) ||
         _strokeWidth.changed(resolvedStrokeWidth);
-    if (resolvedFontSize == _morphFontSize &&
-        resolvedLineAlign == _resolvedLineAlign &&
-        !colorChanged) {
+    final bool geometryChanged =
+        resolvedFontSize != _morphFontSize ||
+        resolvedLineAlign != _resolvedLineAlign;
+    if (!geometryChanged && !colorChanged) {
       return;
     }
     _rebuildFor(
@@ -453,6 +454,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
       resolvedStrokeWidth: resolvedStrokeWidth,
       targetChanged: false,
       colorChanged: colorChanged,
+      geometryChanged: geometryChanged,
     );
   }
 
@@ -492,11 +494,15 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         _color.changed(resolvedColor) ||
         _strokeColor.changed(resolvedStrokeColor) ||
         _strokeWidth.changed(resolvedStrokeWidth);
-    final bool needsRebuild =
+    // Everything here except `colorChanged` affects the geometry `_morph`
+    // bakes in; `colorChanged` alone (see `_rebuildFor`) doesn't need a new
+    // `_morph` — `_MorphPainter` reads color/stroke fields independently at
+    // paint time — so it's tracked separately rather than folded into one
+    // undifferentiated "needs a rebuild" flag.
+    final bool geometryChanged =
         targetChanged ||
         metricsChanged ||
         lineAlignChanged ||
-        colorChanged ||
         widget.style != oldWidget.style ||
         widget.stagger != oldWidget.stagger ||
         widget.options != oldWidget.options ||
@@ -506,6 +512,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         // bare cache swap with no other field changing wouldn't take effect
         // until whatever field change triggers the next rebuild.
         widget.cache != oldWidget.cache;
+    final bool needsRebuild = geometryChanged || colorChanged;
 
     if (needsRebuild) {
       _rebuildFor(
@@ -516,6 +523,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         resolvedStrokeWidth: resolvedStrokeWidth,
         targetChanged: targetChanged,
         colorChanged: colorChanged,
+        geometryChanged: geometryChanged,
       );
     } else if (widget.curve != oldWidget.curve ||
         widget.duration != oldWidget.duration) {
@@ -538,6 +546,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     required double resolvedStrokeWidth,
     required bool targetChanged,
     required bool colorChanged,
+    required bool geometryChanged,
   }) {
     // Resync unconditionally (a cheap no-op assignment when unchanged) so a
     // `curve`/`duration` change landing in the same widget update as
@@ -560,13 +569,22 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // was itself baked at — so the new morph can animate the size change
     // alongside the shape instead of snapping `from` to `resolvedFontSize`
     // before the transition even starts.
-    _morph = _buildMorph(
-      from: from,
-      to: widget.target,
-      fontSize: resolvedFontSize,
-      fromFontSize: _morphFontSize,
-      textAlign: resolvedLineAlign,
-    );
+    // Skip rebuilding `_morph` when nothing that shapes it changed and
+    // there's no live interruption to re-anchor `from` against — a
+    // colorChanged-only rebuild at rest would otherwise re-run the full
+    // glyph-alignment/`PathMorph` construction pipeline (see
+    // `TextMorph.between`) to reproduce a `_morph` that's provably
+    // identical to the one already built, since `from == to ==
+    // widget.target` and `fontSize == fromFontSize` in that case.
+    if (geometryChanged || interrupting) {
+      _morph = _buildMorph(
+        from: from,
+        to: widget.target,
+        fontSize: resolvedFontSize,
+        fromFontSize: _morphFontSize,
+        textAlign: resolvedLineAlign,
+      );
+    }
     _morphFontSize = resolvedFontSize;
     _resolvedLineAlign = resolvedLineAlign;
     _displayedTarget = widget.target;

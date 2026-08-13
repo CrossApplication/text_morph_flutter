@@ -136,7 +136,13 @@ CubicContour cubicContourFromContour(Contour contour) {
     }
   }
 
-  if ((current - start).distanceSquared > 1e-9) {
+  final double closingDistanceSquared = (current - start).distanceSquared;
+  // A NaN `closingDistanceSquared` (from a non-finite `current`/`start`)
+  // makes `> 1e-9` false under IEEE 754 regardless of the actual geometry,
+  // which would silently drop this closing segment instead of just failing
+  // to judge its length — add it defensively in that case rather than lose a
+  // segment `_sanitizedCubicContour` downstream still expects to sanitize.
+  if (!closingDistanceSquared.isFinite || closingDistanceSquared > 1e-9) {
     segments.add(CubicSegment(current, start, start));
   }
 
