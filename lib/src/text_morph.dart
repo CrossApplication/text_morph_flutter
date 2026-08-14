@@ -1149,6 +1149,7 @@ class TextMorph {
         options.useAreaCorrectedPop,
         options.selfWobbleDetour,
         cacheWobbleSeed,
+        perGlyphVertexCap,
       );
       return cache.getOrBuild(key, build);
     }
