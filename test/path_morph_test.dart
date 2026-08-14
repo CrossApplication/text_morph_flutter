@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:text_morph_flutter/src/contour_ops.dart';
@@ -144,6 +144,30 @@ void main() {
       // scale is sqrt(1 - t), so it must extrapolate larger than full size.
       expect(shrinking.pathAt(0.0).getBounds().right, closeTo(10, 0.01));
       expect(shrinking.pathAt(-0.2).getBounds().right, greaterThan(10));
+    });
+
+    test('an unmatched (growing/shrinking) contour also keeps moving through '
+        'its own collapse point under a curve that dips past it right at '
+        'the start/end, instead of freezing there (regression: '
+        '_areaCorrectedT only guarded the sqrt overshoot side, silently '
+        'pinning growing\'s t < 0 and shrinking\'s t > 1 to the collapsed '
+        'point)', () {
+      final List<Contour> square = <Contour>[_squareContour(0, 0, 10, 10)];
+      const List<Contour> empty = <Contour>[];
+
+      final PathMorph growing = PathMorph(from: empty, to: square);
+      // t=0: collapsed to the centroid point. t=-0.2 (e.g. Curves.easeInBack
+      // dipping negative right after t=0) must keep moving, not freeze.
+      final double growingAtZero = growing.pathAt(0.0).getBounds().right;
+      final double growingUndershoot = growing.pathAt(-0.2).getBounds().right;
+      expect(growingUndershoot, isNot(closeTo(growingAtZero, 0.01)));
+
+      final PathMorph shrinking = PathMorph(from: square, to: empty);
+      // t=1: collapsed to the centroid point. t=1.2 (e.g. an elastic curve
+      // bouncing past t=1 after settling) must keep moving, not freeze.
+      final double shrinkingAtOne = shrinking.pathAt(1.0).getBounds().right;
+      final double shrinkingOvershoot = shrinking.pathAt(1.2).getBounds().right;
+      expect(shrinkingOvershoot, isNot(closeTo(shrinkingAtOne, 0.01)));
     });
 
     test('a structurally malformed caller-supplied Contour (empty commands, '
@@ -1232,6 +1256,31 @@ void main() {
       }
     });
 
+    test('a matched pair whose signedArea field is corrupted (NaN) does not '
+        'silently report matchedShapeDissimilarity as a perfect match '
+        "(regression: _pairGroup passed a contour's raw signedArea.abs() "
+        'into _shapeDissimilarity unsanitized, unlike _matchByProximity\'s '
+        'own area inputs — NaN propagates through _safeAreaScale and the '
+        'normalized-vertex bounds until every point-in-polygon test '
+        'compares NaN coordinates and always returns false, so `union` '
+        'stays 0 and the function returns 0.0, i.e. "identical", regardless '
+        'of how different the two shapes actually are)', () {
+      final Contour corruptedArea = Contour(
+        commands: _squareContour(0, 0, 10, 10).commands,
+        winding: WindingDirection.clockwise,
+        signedArea: double.nan,
+      );
+      // A 10x1 rectangle is a clearly different silhouette from a 10x10
+      // square, so a correct (sanitized) computation must land well above
+      // 0 — only the unsanitized-NaN bug forces exactly 0.0 regardless.
+      final List<Contour> from = <Contour>[corruptedArea];
+      final List<Contour> to = <Contour>[_squareContour(0, 0, 10, 1)];
+
+      final PathMorph morph = PathMorph(from: from, to: to);
+      expect(morph.matchedShapeDissimilarity.isFinite, isTrue);
+      expect(morph.matchedShapeDissimilarity, greaterThan(0.05));
+    });
+
     test('pathAt tolerates a non-finite t (NaN or +/-Infinity) instead of '
         "producing non-finite geometry (regression: _windowedT's overshoot "
         'extrapolation branch only checked `t > 1.0`/`t < 0.0`, both true '
@@ -1335,8 +1384,27 @@ void main() {
         ];
         expect(from.length, greaterThan(300));
 
+        final List<String?> debugMessages = <String?>[];
+        final DebugPrintCallback originalDebugPrint = debugPrint;
+        debugPrint = (String? message, {int? wrapWidth}) {
+          debugMessages.add(message);
+        };
+        addTearDown(() => debugPrint = originalDebugPrint);
+
         final PathMorph morph = PathMorph(from: from, to: to);
 
+        expect(
+          debugMessages.any(
+            (String? m) =>
+                m?.contains('_maxContoursForHoleClassification') ?? false,
+          ),
+          isTrue,
+          reason:
+              'an oversized pool silently degrading every contour to solid '
+              '(regression: this used to leave no trace at all — a '
+              'developer could only discover it by visually spotting a '
+              'filled-in hole) must surface a debug-mode diagnostic',
+        );
         expect(
           morph.pathAt(1).contains(const ui.Offset(10, 10)),
           isFalse,

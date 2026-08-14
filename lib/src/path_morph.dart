@@ -6,9 +6,9 @@ library;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:glyph_path/glyph_path.dart';
 import 'package:glyph_path_flutter/glyph_path_flutter.dart';
-import 'package:meta/meta.dart';
 
 import 'contour_ops.dart';
 
@@ -909,23 +909,32 @@ class PathMorph {
   // the lerp parameter itself is sqrt-remapped, making the area change
   // linearly with `t`.
   //
-  // Only the sqrt's own domain (its argument going negative) is guarded
-  // against, not the overshoot itself: a growing pair's natural collapse
-  // point is t == 0, so overshoot past t == 1 (e.g. Curves.elasticOut's
-  // bounce) is a valid, real sqrt(t) and must keep extrapolating like a
-  // matched pair does, or the bounce would silently vanish for any
-  // newly-appearing contour while its matched siblings keep bouncing.
-  // Symmetric for shrinking, whose collapse point is t == 1.
+  // Overshoot is a valid, real sqrt(t) on the side away from each kind's
+  // own collapse point (past t == 1 for growing, before t == 0 for
+  // shrinking) and must keep extrapolating like a matched pair does, or a
+  // bouncing curve (e.g. Curves.elasticOut) would silently vanish for any
+  // newly-appearing/disappearing contour while its matched siblings keep
+  // bouncing. The mirror side (before t == 0 for growing, past t == 1 for
+  // shrinking — reachable from a curve that dips past its nominal range
+  // right at the collapse point, e.g. Curves.easeInBack/elasticIn) has no
+  // real sqrt, but has a well-defined *signed* continuation: since `from`
+  // (growing) / `to` (shrinking) is a single collapsed point, lerping past
+  // it with a negative parameter is just reflecting the shape through that
+  // point, scaled by the overshoot's magnitude — so `_signedSqrt` extends
+  // the same area-linear remapping through zero instead of freezing at the
+  // collapse point.
   static double _areaCorrectedT(_PairKind kind, double t) {
     switch (kind) {
       case _PairKind.matched:
         return t;
       case _PairKind.growing:
-        return math.sqrt(math.max(0.0, t));
+        return _signedSqrt(t);
       case _PairKind.shrinking:
-        return 1 - math.sqrt(math.max(0.0, 1 - t));
+        return 1 - _signedSqrt(1 - t);
     }
   }
+
+  static double _signedSqrt(double v) => v >= 0 ? math.sqrt(v) : -math.sqrt(-v);
 
   static List<_ContourPair> _buildPairs(
     List<Contour> from,
@@ -1048,6 +1057,17 @@ class PathMorph {
   ) {
     if (areaSorted.isEmpty) return (const <Contour>[], const <Contour>[]);
     if (areaSorted.length > _maxContoursForHoleClassification) {
+      assert(() {
+        debugPrint(
+          'text_morph_flutter: skipping hole/counter classification for a '
+          'group of ${areaSorted.length} contours (over '
+          '_maxContoursForHoleClassification = '
+          '$_maxContoursForHoleClassification) — every contour in this '
+          'group, including any genuine hole, will render solid for its '
+          'entire lifetime in this morph.',
+        );
+        return true;
+      }());
       return (areaSorted, const <Contour>[]);
     }
     final List<bool> isHole = _classifyHoles(
@@ -1234,8 +1254,8 @@ class PathMorph {
       final double dissimilarity = _shapeDissimilarity(
         alignedA,
         alignedB,
-        fromGroup[fromIndex].signedArea.abs(),
-        toGroup[toIndex].signedArea.abs(),
+        _sanitizedArea(fromGroup[fromIndex].signedArea.abs()),
+        _sanitizedArea(toGroup[toIndex].signedArea.abs()),
       );
       if (selfWobbleDetour != 0) {
         (alignedA, alignedB) = _densifyForWobble(alignedA, alignedB);
