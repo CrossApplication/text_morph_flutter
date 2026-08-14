@@ -102,6 +102,15 @@ class PathMorph {
   /// [holeAreaRatioThreshold], [contourTimingOffset], [useAreaCorrectedPop],
   /// [selfWobbleDetour] and [selfWobbleSeed] mirror the like-named
   /// `MorphOptions` fields — see there for their meaning and defaults.
+  ///
+  /// [maxVerticesPerContourOverride] is `@internal` — not meant to be passed
+  /// by library users, only by `TextMorph`'s own per-glyph slot pipeline
+  /// (see [vertexCapForPoolSize]). When set, it additionally caps every
+  /// contour's vertex count below whatever this call's own `from`/`to` size
+  /// would otherwise allow. `null` (the default, and the only value a
+  /// library user constructing a [PathMorph] directly should pass) leaves
+  /// this call's own pool size as the only input to the cap, exactly as
+  /// before this parameter existed.
   PathMorph({
     required List<Contour> from,
     required List<Contour> to,
@@ -110,12 +119,14 @@ class PathMorph {
     bool useAreaCorrectedPop = true,
     double selfWobbleDetour = 0.0,
     int selfWobbleSeed = 0,
+    int? maxVerticesPerContourOverride,
   }) : _pairs = _buildPairs(
          from,
          to,
          holeAreaRatioThreshold,
          selfWobbleDetour,
          math.Random(selfWobbleSeed),
+         maxVerticesPerContourOverride,
        ),
        _contourTimingOffset = contourTimingOffset,
        _useAreaCorrectedPop = useAreaCorrectedPop;
@@ -267,6 +278,34 @@ class PathMorph {
     final int scaled = _totalAlignmentVertexBudget ~/ totalContours;
     return scaled.clamp(_minVerticesPerContour, _maxVerticesPerContour);
   }
+
+  /// `@internal`: the same pool-size-vs-per-contour-vertex-cap trade-off
+  /// [_effectiveMaxVerticesPerContour] applies *within* one [PathMorph]'s
+  /// own `from`/`to` contours, exposed for a caller building many
+  /// independent [PathMorph]s — one per item in some larger pool of its
+  /// own — to apply *across* that outer pool via
+  /// [maxVerticesPerContourOverride].
+  ///
+  /// `TextMorph`'s per-glyph slot pipeline is the motivating case: each
+  /// aligned glyph pair gets its own [PathMorph], built from that one
+  /// glyph's own (typically small, single-digit) contour count — which
+  /// [_effectiveMaxVerticesPerContour] alone never sees as "large" no
+  /// matter how many *other* glyphs are being processed alongside it in
+  /// the same `TextMorph.between` call, since each [PathMorph] only knows
+  /// its own `from`/`to` size. Without this, a crafted font whose
+  /// individual glyphs each carry close to [_maxVerticesPerContour]
+  /// vertices, laid out across `TextMorph`'s own `_maxAlignedGlyphSlots`
+  /// (2,000) per-glyph slots, could still force up to 2,000 independent
+  /// `O(2,000²)` alignment passes — billions of operations on the UI
+  /// thread — with no aggregate ceiling across them, even though any
+  /// *individual* glyph's [PathMorph] looks unremarkable in isolation.
+  /// Passing [poolSize] as the outer pool's own item count (e.g. the
+  /// number of glyph slots) here, then the result as
+  /// [maxVerticesPerContourOverride] to every [PathMorph] built for that
+  /// pool, keeps the *aggregate* cost across the whole pool bounded the
+  /// same way a single oversized pool already bounds itself.
+  static int vertexCapForPoolSize(int poolSize) =>
+      _effectiveMaxVerticesPerContour(poolSize);
 
   /// Returns [contour] unchanged if it's already at or under [maxVertices]
   /// vertices and carries no non-finite (`NaN`/`Infinity`) coordinate;
@@ -739,8 +778,22 @@ class PathMorph {
   // `TextMorph._Slot.windowed`'s identical need for per-glyph stagger
   // windows — see [_cachedContourAt] for why losing that rule silently
   // would be wrong.
+  //
+  // Clamped to `[-1.0, 1.0]` — matching `MorphOptions.contourTimingOffset`'s
+  // own documented and `assert`-checked range exactly, unlike an earlier
+  // version of this clamp, which stopped short at `[-0.99, 0.99]` to dodge
+  // a bug in [windowedT] itself: at the true boundary, one group's window
+  // collapses to exactly `(0.0, 0.0)` (e.g. the solid group at `offset ==
+  // 1.0`, whose window is `(max(0.0, -1.0), 1.0 + min(0.0, -1.0)) ==
+  // (0.0, 0.0)`) — a window whose own start coincides with the *whole*
+  // timeline's start, which [windowedT]'s degenerate-window rule used to
+  // resolve `t == 0.0` to `1.0` (the `to` shape) instead of `0.0`,
+  // breaking `pathAt(0)`'s contract for that group. [windowedT] now
+  // resolves that boundary correctly (see its doc), so this clamp only
+  // needs to guard against a non-finite `offset` reaching here, not the
+  // documented range's own edges.
   static double _windowedT(double t, _PairGroup group, double offset) {
-    final double d = offset.clamp(-0.99, 0.99);
+    final double d = offset.isFinite ? offset.clamp(-1.0, 1.0) : 0.0;
     final (double begin, double end) = group == _PairGroup.hole
         ? (math.max(0.0, d), 1.0 + math.min(0.0, d))
         : (math.max(0.0, -d), 1.0 + math.min(0.0, -d));
@@ -880,6 +933,7 @@ class PathMorph {
     double holeAreaRatioThreshold,
     double selfWobbleDetour,
     math.Random wobbleRandom,
+    int? maxVerticesPerContourOverride,
   ) {
     // Bounds each contour's own vertex count before anything below runs —
     // see [_maxVerticesPerContour] for why this can't wait until
@@ -887,10 +941,16 @@ class PathMorph {
     // `_matchByProximity`'s centroid/cost-matrix work both touch raw
     // per-contour vertex data too). The cap itself scales down when either
     // side has a very large number of contours — see
-    // [_effectiveMaxVerticesPerContour].
-    final int maxVertices = _effectiveMaxVerticesPerContour(
+    // [_effectiveMaxVerticesPerContour] — and, separately, when a caller
+    // (see [vertexCapForPoolSize]) knows this call is one of many sharing
+    // an aggregate budget of its own: the smaller of the two always wins,
+    // so neither constraint can be exceeded by satisfying only the other.
+    final int ownPoolCap = _effectiveMaxVerticesPerContour(
       math.max(from.length, to.length),
     );
+    final int maxVertices = maxVerticesPerContourOverride == null
+        ? ownPoolCap
+        : math.min(ownPoolCap, maxVerticesPerContourOverride);
     final List<Contour> boundedFrom = <Contour>[
       for (final Contour c in from) _boundedContour(c, maxVertices),
     ];

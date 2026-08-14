@@ -185,6 +185,22 @@ class TextSource extends MorphSource {
     // reason beyond a length. Mirroring is skipped too: `_mirroredForRtl`
     // reverses each line's own runes but preserves `\n` placement, so it
     // never changes how many lines `text` splits into.
+    //
+    // With `maxWidth`, this optimization isn't available: where a paragraph
+    // wraps depends on each word's actual advance width, which only
+    // `TextLayout.layout` itself computes — `glyph_path` exposes no
+    // lighter-weight "line count only" pass to call instead. So a
+    // `maxWidth`-wrapped `TextSource` genuinely does run two full layouts
+    // per `TextMorph.between` call (one here, one in `resolveElements`)
+    // instead of one; this is a known, bounded (2x, not unbounded) cost
+    // accepted rather than fixed by either widening `resolveElements`'s
+    // `@internal` contract to also return height (a real fix, but one that
+    // reaches across every call site and doc comment referencing its
+    // return shape, for a 2x-not-unbounded cost — a poor trade against this
+    // package's other bounded-cost work) or duplicating `glyph_path`'s own
+    // wrap algorithm here (which would need to track its every future
+    // change to avoid silently drifting to a different line count than
+    // `resolveElements`'s own layout actually produces).
     final int lineCount = maxWidth == null
         ? _bounded(text).split('\n').length
         : _layout(fontSize).lines.length;
@@ -213,7 +229,7 @@ class TextSource extends MorphSource {
   }) {
     final String bounded = _bounded(text);
     return TextLayout(font).layout(
-      rtlScript ? _mirroredForRtl(bounded) : bounded,
+      rtlScript ? _mirroredForRtl(bounded) : _stripIsolateMarkers(bounded),
       fontSize: fontSize,
       maxWidth: maxWidth,
       alignment: alignment,
@@ -268,6 +284,28 @@ class TextSource extends MorphSource {
   // Left-to-Right Isolate / Pop Directional Isolate — see `embedLtr`.
   static const int _lri = 0x2066;
   static const int _pdi = 0x2069;
+
+  // Removes every `_lri`/`_pdi` marker from `text`, matched or not —
+  // `embedLtr`'s doc promises these "never reach font" unconditionally, not
+  // only for `rtlScript` text. `rtlScript` text already gets this via
+  // `_mirroredForRtl`/`_mirroredLine`, which strips the same markers as a
+  // side effect of chunking; this covers the plain (non-`rtlScript`) case,
+  // where nothing else in `_layout` would otherwise remove them before the
+  // raw code points reached `font` (regression: previously, `embedLtr` on
+  // non-`rtlScript` text silently handed `font` two unremoved isolate
+  // control characters instead of being the documented no-op). Checked
+  // first via `contains` so ordinary text with no isolate markers — the
+  // overwhelming majority of calls — skips building a new `String`
+  // entirely.
+  static String _stripIsolateMarkers(String text) {
+    if (!text.contains('\u2066') && !text.contains('\u2069')) return text;
+    final StringBuffer stripped = StringBuffer();
+    for (final int rune in text.runes) {
+      if (rune == _lri || rune == _pdi) continue;
+      stripped.writeCharCode(rune);
+    }
+    return stripped.toString();
+  }
 
   // Splits `line` into chunks alternating between plain (opaque-RTL) runs
   // and `embedLtr`-marked runs, then emits the chunks in reverse order —

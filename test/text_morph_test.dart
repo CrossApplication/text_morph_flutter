@@ -457,6 +457,37 @@ void main() {
       );
     });
 
+    test('stagger == 1.0 (the documented upper end of its [0, 1] range) '
+        'still reproduces `from` exactly at t=0 for every slot, including '
+        'the first (regression: _staggerWindow collapses the first slot\'s '
+        'window to exactly (0.0, 0.0), and windowedT\'s old degenerate-'
+        'window rule resolved t=0 there to 1.0 — the `to` shape — instead '
+        'of 0.0, so the first glyph rendered as fully morphed for the '
+        'entire animation instead of settling at `from` at t=0)', () {
+      final TextMorph unstaggered = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'Ho',
+        fontSize: _fontSize,
+      );
+      final TextMorph maxStagger = TextMorph(
+        font: font,
+        from: 'Hi',
+        to: 'Ho',
+        fontSize: _fontSize,
+        stagger: 1.0,
+      );
+
+      expect(
+        maxStagger.pathAt(0).getBounds(),
+        unstaggered.pathAt(0).getBounds(),
+      );
+      expect(
+        maxStagger.pathAt(1).getBounds(),
+        unstaggered.pathAt(1).getBounds(),
+      );
+    });
+
     test('a t outside [0, 1] (from an overshoot animation curve) keeps '
         'extrapolating an unstaggered morph instead of snapping every slot '
         'to its flat endpoint shape (regression: _Slot.windowed used to '
@@ -689,6 +720,43 @@ void main() {
       final ui.Rect pulsingMid = pulsing.pathAt(0.5).getBounds();
       expect(pulsingMid.width, lessThan(stillMid.width));
       expect(pulsingMid.height, lessThan(stillMid.height));
+    });
+
+    test('a large-magnitude positive idlePulseAmount combined with an '
+        'overshoot t (as from a curve like Curves.elasticOut) is clamped '
+        'to a collapsed point instead of inverting-and-enlarging the glyph '
+        '(regression: only idlePulseAmount\'s negative direction was '
+        'clamped, assuming t stays within [0, 1] where sin(pi * t) >= 0 — '
+        'but a slot\'s own effectiveT deliberately keeps extrapolating '
+        'past [0, 1] under an overshoot curve, where sin(pi * t) goes '
+        'negative, so even a large positive idlePulseAmount could still '
+        'push the scale factor very negative)', () {
+      final TextMorph pulsing = TextMorph(
+        font: font,
+        from: 'l',
+        to: 'H',
+        fontSize: _fontSize,
+        options: const MorphOptions(idlePulseAmount: 20.0),
+      );
+      final TextMorph still = TextMorph(
+        font: font,
+        from: 'l',
+        to: 'H',
+        fontSize: _fontSize,
+      );
+
+      // t = -0.1 is a valid overshoot input to the public pathAt (e.g. from
+      // an elastic animation curve). Unclamped, sin(pi * -0.1) ≈ -0.309
+      // combined with idlePulseAmount: 20.0 would compute a scale factor of
+      // 1 + 20.0 * -0.309 ≈ -5.2 — mirroring the glyph around its own
+      // bounding-box center and enlarging it roughly fivefold. Clamped to
+      // a floor of 0.0 instead, the glyph collapses toward a point, so its
+      // bounds must be far *smaller* than the unpulsed morph's, never
+      // larger.
+      final ui.Rect stillBounds = still.pathAt(-0.1).getBounds();
+      final ui.Rect pulsingBounds = pulsing.pathAt(-0.1).getBounds();
+      expect(pulsingBounds.width, lessThan(stillBounds.width));
+      expect(pulsingBounds.height, lessThan(stillBounds.height));
     });
 
     test('a non-finite stagger degrades to no stagger instead of corrupting '
@@ -1207,6 +1275,42 @@ void main() {
         }
       });
     });
+
+    test('pathAt with shape-mode and cross-fade slots interleaved stays '
+        'fast instead of reintroducing O(n²)-or-worse Path.combine(union) '
+        'compositing cost per cross-fade glyph (regression: pathAt used to '
+        'seed _mergeDisjoint\'s placedBounds with one aggregate bounding '
+        'box of the whole shape-mode union instead of each shape-mode '
+        'slot\'s own bounds, so any cross-fade glyph merely falling inside '
+        'that one aggregate\'s x/y span — true of basically every '
+        'cross-fade glyph in ordinary left-to-right text — paid a real '
+        'union instead of a cheap addPath)', () {
+      // Every even position keeps the same character (dissimilarity 0,
+      // shape-morphed); every odd position changes to a different letter
+      // (dissimilarity > 0, cross-faded under this low
+      // matchedShapeDissimilarityThreshold) — interleaving shape-mode and
+      // cross-fade slots the same way ordinary mixed-content text would.
+      final StringBuffer fromBuffer = StringBuffer();
+      final StringBuffer toBuffer = StringBuffer();
+      for (int i = 0; i < 250; i++) {
+        fromBuffer.write('a');
+        toBuffer.write('a');
+        fromBuffer.write('X');
+        toBuffer.write('Y');
+      }
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: fromBuffer.toString(),
+        to: toBuffer.toString(),
+        fontSize: _fontSize,
+        style: MorphStyle.auto,
+        options: const MorphOptions(matchedShapeDissimilarityThreshold: 0.0),
+      );
+
+      for (final double t in <double>[0.25, 0.5, 0.75]) {
+        expect(morph.pathAt(t).getBounds().isEmpty, isFalse);
+      }
+    }, timeout: const Timeout(Duration(seconds: 15)));
 
     group('currentGlyphsAt', () {
       ui.Rect boundsOfGlyphs(List<GlyphPathResult> glyphs) {

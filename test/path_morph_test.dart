@@ -682,30 +682,27 @@ void main() {
       },
     );
 
-    test(
-      'matchedShapeDissimilarity does not misreport two differently-shaped '
-      'degenerate (zero-area, collinear) contours as identical merely '
-      'because their combined bounding box collapses to a line '
-      '(regression: this used to short-circuit to 0.0 for any degenerate '
-      'bounding box, regardless of whether the shapes actually matched)',
-      () {
-        // Same folded-line shape, just translated — an exact congruent
-        // copy once normalized, so this must stay ~0.
-        final double congruentMoved = PathMorph(
-          from: <Contour>[_flatContour(0, 10, 5)],
-          to: <Contour>[_flatContour(100, 10, 5)],
-        ).matchedShapeDissimilarity;
-        expect(congruentMoved, closeTo(0.0, 1e-6));
+    test('matchedShapeDissimilarity does not misreport two differently-shaped '
+        'degenerate (zero-area, collinear) contours as identical merely '
+        'because their combined bounding box collapses to a line '
+        '(regression: this used to short-circuit to 0.0 for any degenerate '
+        'bounding box, regardless of whether the shapes actually matched)', () {
+      // Same folded-line shape, just translated — an exact congruent
+      // copy once normalized, so this must stay ~0.
+      final double congruentMoved = PathMorph(
+        from: <Contour>[_flatContour(0, 10, 5)],
+        to: <Contour>[_flatContour(100, 10, 5)],
+      ).matchedShapeDissimilarity;
+      expect(congruentMoved, closeTo(0.0, 1e-6));
 
-        // A differently-proportioned fold: genuinely a different shape,
-        // not a translated copy.
-        final double differentFold = PathMorph(
-          from: <Contour>[_flatContour(0, 10, 5)],
-          to: <Contour>[_flatContour(0, 10, 9)],
-        ).matchedShapeDissimilarity;
-        expect(differentFold, greaterThan(0.01));
-      },
-    );
+      // A differently-proportioned fold: genuinely a different shape,
+      // not a translated copy.
+      final double differentFold = PathMorph(
+        from: <Contour>[_flatContour(0, 10, 5)],
+        to: <Contour>[_flatContour(0, 10, 9)],
+      ).matchedShapeDissimilarity;
+      expect(differentFold, greaterThan(0.01));
+    });
 
     test(
       'contourTimingOffset delays the hole group relative to the solid group',
@@ -739,6 +736,66 @@ void main() {
         );
       },
     );
+
+    test('contourTimingOffset at the documented boundary value (1.0) makes '
+        'the solid group\'s window a genuine single-instant flip, distinct '
+        'from a value merely close to it (regression: _windowedT used to '
+        'clamp offset to [-0.99, 0.99] rather than the [-1.0, 1.0] '
+        'MorphOptions.contourTimingOffset itself documents and asserts as '
+        'valid, so passing exactly 1.0 silently behaved identically to '
+        '0.99 — a visibly slower, non-instant transition — instead of the '
+        'requested value)', () {
+      final List<Contour> from = <Contour>[_squareContour(0, 0, 20, 20)];
+      final List<Contour> to = <Contour>[
+        _squareContour(0, 0, 30, 30),
+        _holeSquareContour(10, 10, 20, 20),
+      ];
+      final ui.Rect fromBounds = pathForContours(from).getBounds();
+      final ui.Rect toBounds = pathForContours(to).getBounds();
+
+      final PathMorph maxOffset = PathMorph(
+        from: from,
+        to: to,
+        contourTimingOffset: 1.0,
+      );
+      final PathMorph nearMaxOffset = PathMorph(
+        from: from,
+        to: to,
+        contourTimingOffset: 0.99,
+      );
+
+      // Both must still reproduce the documented endpoints exactly,
+      // regardless of how narrow the solid group's window becomes.
+      expect(maxOffset.pathAt(0).getBounds(), fromBounds);
+      expect(maxOffset.pathAt(1).getBounds(), toBounds);
+
+      // At offset == 1.0, the solid group's window collapses to exactly
+      // (0.0, 0.0) — a single instant right at the very start — so by any
+      // t > 0, however small, the solid contour has already fully settled
+      // at "to"'s own bounds. At offset == 0.99, the solid group's window
+      // is instead the narrow-but-real (0.0, 0.01): at this same tiny t, a
+      // pool this close to the window's own start is still only partway
+      // through it, not yet at "to"'s bounds. Silently treating a
+      // requested 1.0 as 0.99 would make this assertion fail, since the
+      // "already fully settled" behavior only holds for the true boundary.
+      const double tinyT = 0.001;
+      expect(
+        maxOffset.pathAt(tinyT).getBounds(),
+        toBounds,
+        reason:
+            'offset == 1.0 must already be fully settled at "to" by '
+            'any t > 0, since its window has zero width',
+      );
+      expect(
+        nearMaxOffset.pathAt(tinyT).getBounds(),
+        isNot(toBounds),
+        reason:
+            'offset == 0.99 must still be mid-transition at this tiny '
+            't, since its window is narrow but not actually zero-width — '
+            'this is the contrast that would collapse if 1.0 were '
+            'silently clamped down to 0.99',
+      );
+    });
 
     test('a non-zero contourTimingOffset still lets an overshoot animation '
         'curve (e.g. Curves.elasticOut) keep extrapolating the group whose '
@@ -1449,6 +1506,58 @@ void main() {
               'a mid-flight frame should still composite to a '
               'non-degenerate shape',
         );
+      });
+
+      test('maxVerticesPerContourOverride tightens the per-contour cap '
+          'below what this call\'s own from/to size would otherwise allow '
+          '— the mechanism TextMorph\'s per-glyph slot pipeline relies on '
+          '(via PathMorph.vertexCapForPoolSize) to bound *aggregate* '
+          'construction cost across many independently-built PathMorphs, '
+          'each too small on its own to ever trip PathMorph\'s own '
+          'pool-size scaling (regression: previously, a caller building '
+          'many small PathMorphs — one per item in some larger pool of '
+          'its own, e.g. one per glyph in a long string from a crafted '
+          'font whose individual glyphs each carry many vertices — had no '
+          'way to cap any of them below the full per-contour vertex cap, '
+          'since each one\'s own from/to size never looks "large" in '
+          'isolation)', () {
+        // Comfortably above any override this test applies, so the two
+        // morphs below are only distinguished by the override itself, not
+        // by both already hitting the same natural ceiling.
+        final List<Contour> from = <Contour>[manySidedPolygon(3000, 10, 0, 0)];
+        final List<Contour> to = <Contour>[_squareContour(0, 0, 12, 12)];
+
+        final PathMorph withoutOverride = PathMorph(from: from, to: to);
+        final PathMorph withOverride = PathMorph(
+          from: from,
+          to: to,
+          maxVerticesPerContourOverride: 50,
+        );
+
+        final int commandsWithoutOverride = withoutOverride
+            .contoursAt(0.5)
+            .first
+            .commands
+            .length;
+        final int commandsWithOverride = withOverride
+            .contoursAt(0.5)
+            .first
+            .commands
+            .length;
+
+        expect(
+          commandsWithOverride,
+          lessThan(commandsWithoutOverride),
+          reason:
+              'the override must actually tighten the cap below what this '
+              'pool size alone would allow, not just be accepted and '
+              'ignored',
+        );
+        // A `manySidedPolygon`'s `commands` is one MoveTo, one LineTo per
+        // remaining vertex, and one ClosePath — so 50 vertices means at
+        // most 52 commands, with slack for ClosePath materializing as its
+        // own trailing segment.
+        expect(commandsWithOverride, lessThanOrEqualTo(52));
       });
     });
 

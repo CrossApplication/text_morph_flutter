@@ -512,7 +512,20 @@ CubicContour wobbledContourAround(
 /// `Curves.elasticOut`) drives `t` outside `[0, 1]`; a window that has
 /// already closed before that edge has genuinely settled and must still pin
 /// at `0.0`/`1.0`, not re-open. A degenerate window (`end <= begin`)
-/// resolves to whichever endpoint `t` is on the near side of.
+/// resolves to whichever endpoint `t` is on the near side of — except when
+/// `begin == 0.0`: that degenerate window's single point coincides with the
+/// *whole* timeline's own start, so `t == 0.0` must still resolve to `0.0`
+/// (matching every non-degenerate `begin == 0.0` window, which already
+/// returns exactly `0.0` at `t == 0.0` via `raw`), not fall through to the
+/// same "already past it, so `1.0`" rule an ordinary degenerate window uses.
+/// Without this, `pathAt`/`frameAt`'s documented `t = 0` contract would
+/// silently break for such a window — reachable in practice via
+/// `TextMorph`'s own `stagger == 1.0` (a documented, in-range value), whose
+/// first per-glyph slot's window collapses to exactly `(0.0, 0.0)`, making
+/// that glyph render as `to` for the entire animation instead of `from` at
+/// `t = 0`. The symmetric `end == 1.0` degenerate case needs no equivalent
+/// carve-out: `t < begin ? 0.0 : 1.0` already resolves `t == end == 1.0` to
+/// `1.0` on its own.
 ///
 /// Non-finite `t` never extrapolates (checked via `t.isFinite`, since an
 /// actual +/-Infinity would otherwise make `raw` itself infinite and
@@ -521,7 +534,10 @@ CubicContour wobbledContourAround(
 /// `compareTo` total order treats NaN as greatest — `NaN` also resolves to
 /// `1.0`.
 double windowedT(double t, double begin, double end) {
-  if (end <= begin) return t < begin ? 0.0 : 1.0;
+  if (end <= begin) {
+    if (begin == 0.0) return t <= 0.0 ? 0.0 : 1.0;
+    return t < begin ? 0.0 : 1.0;
+  }
   final double raw = (t - begin) / (end - begin);
   if (t.isFinite && t > 1.0 && end == 1.0) return raw;
   if (t.isFinite && t < 0.0 && begin == 0.0) return raw;

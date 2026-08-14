@@ -269,22 +269,31 @@ void main() {
       expect(elements.map((GlyphPathResult g) => g.sourceText).join(), 'CD');
     });
 
-    test('embedLtr with no rtlScript is inert plumbing (the caller has no '
-        'reason to call it, but nothing breaks if they do outside of '
-        'rtlScript text) — the isolate markers just pass straight through '
-        'as ordinary (invisible, zero-advance) characters', () {
-      final TextSource source = TextSource(
+    test('embedLtr with no rtlScript is a true no-op, exactly as documented '
+        '(regression: the isolate markers used to pass straight through as '
+        'ordinary characters and reach the font — only the rtlScript '
+        "path's _mirroredForRtl/_mirroredLine stripped them, so "
+        'non-rtlScript text got two extra, unwanted glyph slots in '
+        'sourceText/contours instead of embedLtr\'s documented "neither '
+        'character ever reaches font" contract holding unconditionally)', () {
+      final TextSource withEmbedLtr = TextSource(
         font: font,
         text: 'AB${TextSource.embedLtr('CD')}EF',
       );
-      final List<GlyphPathResult> elements = source.resolveElements(
+      final TextSource plain = TextSource(font: font, text: 'ABCDEF');
+
+      final List<GlyphPathResult> withEmbedLtrElements = withEmbedLtr
+          .resolveElements(_fontSize, textAlign: TextAlign.left);
+      final List<GlyphPathResult> plainElements = plain.resolveElements(
         _fontSize,
         textAlign: TextAlign.left,
       );
+
       expect(
-        elements.map((GlyphPathResult g) => g.sourceText).join(),
-        'AB\u2066CD\u2069EF',
+        withEmbedLtrElements.map((GlyphPathResult g) => g.sourceText).join(),
+        'ABCDEF',
       );
+      expect(withEmbedLtrElements.length, plainElements.length);
     });
 
     test('an externally-sourced text far longer than any real UI string '

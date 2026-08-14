@@ -356,6 +356,46 @@ void main() {
     );
 
     testWidgets(
+      'a curve-only change (no target/color/options/font change) landing '
+      'mid-animation does not snap the displayed shape (regression: '
+      "didUpdateWidget's else-if branch used to swap `_curved`'s curve "
+      "directly whenever needsRebuild was false, bypassing _rebuildFor's "
+      'resync — so the very next frame evaluated the new curve against the '
+      "controller's already-in-flight raw progress instead of continuing "
+      'from what was actually on screen)',
+      (WidgetTester tester) async {
+        const Duration duration = Duration(milliseconds: 1000);
+        final TextSource target = TextSource(font: font, text: 'B');
+        await tester.pumpWidget(
+          buildApp(target: target, curve: Curves.linear, duration: duration),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+
+        final ui.Rect boundsBeforeCurveChange = currentBounds(tester);
+
+        // Same target and every other field — only `curve` changes, while
+        // the transition is still actively animating.
+        await tester.pumpWidget(
+          buildApp(target: target, curve: Curves.easeIn, duration: duration),
+        );
+        // No time elapses: this pump only re-renders the immediate effect
+        // of the widget update itself, before the animation ticks forward
+        // again.
+        await tester.pump(Duration.zero);
+
+        expectBoundsClose(
+          currentBounds(tester),
+          boundsBeforeCurveChange,
+          reason:
+              'a curve change alone must not visibly move the shape on the '
+              'very next frame — it should only affect how the transition '
+              'proceeds from here, not where it currently sits',
+        );
+      },
+    );
+
+    testWidgets(
       'swapping the MorphCache instance alone (no other field changing) '
       'takes effect on the next build instead of being silently ignored '
       '(regression: didUpdateWidget\'s needsRebuild never compared '
@@ -500,6 +540,39 @@ void main() {
           reason:
               'a stagger-only change should be a no-op under wholePath — '
               'no new TextMorph should have been built',
+        );
+      },
+    );
+
+    testWidgets(
+      'a stagger-only change at rest under the default GlyphAlignment.diff '
+      'alignment also does not force a full TextMorph rebuild (regression: '
+      'staggerAffectsGeometry treated this exact case — at rest, target a '
+      'TextSource, alignment not wholePath — as needing a rebuild, but at '
+      'rest `from == to == widget.target` and the controller is never '
+      'restarted, so the freshly built TextMorph is only ever rendered at '
+      'its fully-settled endpoint, where stagger has no effect either — '
+      'the rebuild was just as wasted as the wholePath case above, for a '
+      'different reason)',
+      (WidgetTester tester) async {
+        final TextSource target = TextSource(font: font, text: 'AB');
+
+        await tester.pumpWidget(buildApp(target: target, stagger: 0.0));
+        await tester.pump();
+        final TextMorph before = currentFrame(tester).morph;
+
+        // Same target, same everything else — only `stagger` changes,
+        // while at rest.
+        await tester.pumpWidget(buildApp(target: target, stagger: 0.5));
+        await tester.pump();
+        final TextMorph after = currentFrame(tester).morph;
+
+        expect(
+          identical(before, after),
+          isTrue,
+          reason:
+              'a stagger-only change at rest should be a no-op — no new '
+              'TextMorph should have been built',
         );
       },
     );

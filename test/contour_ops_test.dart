@@ -38,27 +38,24 @@ void main() {
       ]);
     });
 
-    test(
-      'the implicit closing edge uses the same genuinely-linear 1/3-2/3 '
-      'control-point convention as an explicit LineTo (regression: it used '
-      'to use control points at the segment\'s own endpoints — '
-      'C1=start-of-edge, C2=end-of-edge — which traces the same straight '
-      'line but via a smoothstep-shaped parametrization that arbitrary-'
-      'fraction splitters like subdivideBothToCount space unevenly)',
-      () {
-        final CubicContour c = cubicContourFromContour(_square());
-        final CubicSegment closingEdge = c.segments.last;
-        expect(closingEdge.end, const Offset(0, 0));
-        expect(
-          closingEdge.c1,
-          within(distance: 1e-9, from: const Offset(0, 20 / 3)),
-        );
-        expect(
-          closingEdge.c2,
-          within(distance: 1e-9, from: const Offset(0, 10 / 3)),
-        );
-      },
-    );
+    test('the implicit closing edge uses the same genuinely-linear 1/3-2/3 '
+        'control-point convention as an explicit LineTo (regression: it used '
+        'to use control points at the segment\'s own endpoints — '
+        'C1=start-of-edge, C2=end-of-edge — which traces the same straight '
+        'line but via a smoothstep-shaped parametrization that arbitrary-'
+        'fraction splitters like subdivideBothToCount space unevenly)', () {
+      final CubicContour c = cubicContourFromContour(_square());
+      final CubicSegment closingEdge = c.segments.last;
+      expect(closingEdge.end, const Offset(0, 0));
+      expect(
+        closingEdge.c1,
+        within(distance: 1e-9, from: const Offset(0, 20 / 3)),
+      );
+      expect(
+        closingEdge.c2,
+        within(distance: 1e-9, from: const Offset(0, 10 / 3)),
+      );
+    });
   });
 
   group('subdivideToCount', () {
@@ -446,6 +443,41 @@ void main() {
       for (final Offset v in collapsed.vertices) {
         expect(v, centroid);
       }
+    });
+  });
+
+  group('windowedT', () {
+    test('a degenerate window at the whole timeline\'s own start (begin == '
+        'end == 0.0) resolves t=0 to 0.0, not 1.0 (regression: '
+        'TextMorph\'s stagger == 1.0 collapses the first per-glyph slot\'s '
+        'window to exactly this, making that glyph render as `to` for the '
+        'entire animation instead of `from` at t=0)', () {
+      expect(windowedT(0.0, 0.0, 0.0), 0.0);
+      expect(windowedT(0.001, 0.0, 0.0), 1.0);
+      expect(windowedT(1.0, 0.0, 0.0), 1.0);
+      expect(windowedT(-0.5, 0.0, 0.0), 0.0);
+    });
+
+    test('a degenerate window at the whole timeline\'s own end (begin == '
+        'end == 1.0) still resolves t=1 to 1.0, unaffected by the begin == '
+        '0.0 carve-out above', () {
+      expect(windowedT(1.0, 1.0, 1.0), 1.0);
+      expect(windowedT(0.999, 1.0, 1.0), 0.0);
+      expect(windowedT(0.0, 1.0, 1.0), 0.0);
+    });
+
+    test('a degenerate window away from either edge resolves by simple '
+        'side-of-the-point comparison, unaffected by the begin == 0.0 '
+        'carve-out', () {
+      expect(windowedT(0.0, 0.5, 0.5), 0.0);
+      expect(windowedT(0.5, 0.5, 0.5), 1.0);
+      expect(windowedT(1.0, 0.5, 0.5), 1.0);
+    });
+
+    test('a non-degenerate window still interpolates and clamps as before', () {
+      expect(windowedT(0.25, 0.0, 0.5), 0.5);
+      expect(windowedT(-1.0, 0.2, 0.8), 0.0);
+      expect(windowedT(2.0, 0.2, 0.8), 1.0);
     });
   });
 }

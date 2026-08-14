@@ -545,28 +545,33 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         _color.changed(resolvedColor) ||
         _strokeColor.changed(resolvedStrokeColor) ||
         _strokeWidth.changed(resolvedStrokeWidth);
-    // Mirrors `_buildMorph`'s own `canAlignByGlyph` check for whatever
-    // `from`/`to` `_rebuildFor` is about to build against, without waiting
-    // for `_rebuildFor` to compute them: while a transition is actively
-    // interrupted, `from` is always an `_InterpolatedSnapshot` — never a
-    // `TextSource` regardless of `widget.target`'s type (see `_buildMorph`'s
-    // comment) — so `stagger` never affects geometry there either. At rest
-    // (not interrupting, and — since `geometryChanged` folds in
-    // `targetChanged` below — not yet known to be starting a new
-    // transition), `from` would be `_displayedTarget`, which equals
-    // `widget.target` whenever `targetChanged` is false, so checking
-    // `widget.target`'s own type is equivalent to checking both sides.
-    // `GlyphAlignment.wholePath` is excluded too: `TextMorph.between` never
-    // reads `stagger` for it (per-glyph slots don't exist), so a stagger-only
-    // change there would otherwise force a full, expensive `_morph` rebuild
-    // for zero visual difference. (The glyph-count-ceiling downgrade to
-    // `wholePath` — see `_maxAlignedGlyphSlots` — isn't checked here, since
-    // that would need the same expensive glyph count this flag exists to
-    // avoid computing; that rarer case still costs one avoidable rebuild.)
-    final bool staggerAffectsGeometry =
-        !_controller.isAnimating &&
-        widget.target is TextSource &&
-        widget.options.alignment != GlyphAlignment.wholePath;
+    // Unlike every other field folded into `geometryChanged` below, a bare
+    // `stagger` change (nothing else — especially not `target` — differing
+    // in this update) never actually needs a `_morph` rebuild to take
+    // effect, regardless of alignment or target type: `_rebuildFor` only
+    // rebuilds `_morph` when `geometryChanged || interrupting` (see there),
+    // and in *both* of the remaining cases a fresh rebuild would be
+    // indistinguishable from the one already displayed —
+    // - Interrupting (`_controller.isAnimating`): `_buildMorph` builds
+    //   `from` as an `_InterpolatedSnapshot`, never a `TextSource`
+    //   regardless of `widget.target`'s type, so `canAlignByGlyph` is false
+    //   and `stagger` is passed as `0.0` either way (see `_buildMorph`) —
+    //   a stagger-only change literally cannot alter that call's output.
+    // - At rest (not interrupting, and — since `geometryChanged` folds in
+    //   `targetChanged` below — not yet known to be starting a new
+    //   transition): `from` would be `_displayedTarget`, which equals
+    //   `widget.target` whenever `targetChanged` is false, so the rebuilt
+    //   `_morph`'s `from`/`to` are identical — and since neither
+    //   `targetChanged` nor `interrupting` holds, `_controller.forward` is
+    //   never called (see below), so the new `_morph` is only ever rendered
+    //   at its fully-settled endpoint, where every slot's shape is `to`
+    //   regardless of its stagger window.
+    // So `stagger` is deliberately left out of `geometryChanged` entirely —
+    // it only ever affects rendering as a side effect of some *other* field
+    // change (typically `targetChanged`) triggering a rebuild anyway, which
+    // reads `widget.stagger` fresh from `_buildMorph` regardless of whether
+    // this update flagged it as having "changed".
+    //
     // Everything here except `colorChanged` affects the geometry `_morph`
     // bakes in; `colorChanged` alone (see `_rebuildFor`) doesn't need a new
     // `_morph` — `_MorphPainter` reads color/stroke fields independently at
@@ -577,7 +582,6 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         fontSizeChanged ||
         lineAlignChanged ||
         widget.style != oldWidget.style ||
-        (staggerAffectsGeometry && widget.stagger != oldWidget.stagger) ||
         widget.options != oldWidget.options ||
         // Swapping the `MorphCache` instance itself (compared by identity —
         // `MorphCache` has no `==` override) only takes effect once
@@ -588,7 +592,34 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // `fontChanged` is folded in here, not into `geometryChanged`, so a
     // font-only change still reaches `_rebuildFor` (to resync
     // ascender/descender) without also tripping `_buildMorph` — see above.
-    final bool needsRebuild = geometryChanged || colorChanged || fontChanged;
+    //
+    // `curveOrDurationChanged` is folded in for a different reason: a
+    // curve/duration-only change used to be handled by a separate branch
+    // that swapped `_curved`'s curve directly, bypassing `_rebuildFor`
+    // entirely (regression). While at rest that was harmless, but while
+    // `_controller.isAnimating` (this rebuild's only trigger is an
+    // unrelated ancestor rebuild — target/color/options/font all
+    // unchanged), swapping the curve outside `_rebuildFor` skipped its
+    // resync dance (reading every `_LerpField`'s current value under the
+    // *old* curve before repointing `to` and restarting at `t = 0`), so the
+    // very next frame evaluated the *new* curve against the controller's
+    // already-in-flight raw value — jumping the shape/color/metrics to
+    // wherever that combination landed instead of continuing smoothly.
+    // Routing this through `_rebuildFor` instead treats a mid-flight
+    // curve/duration change as the same kind of interruption every other
+    // field change already is: `interrupting` becomes true, so `_morph` is
+    // rebuilt from an `_InterpolatedSnapshot` of what's actually on screen
+    // and the controller restarts at `t = 0` under the new curve — no
+    // `_morph` rebuild happens at rest, since `geometryChanged ||
+    // interrupting` is false there, matching the old branch's cost exactly.
+    final bool curveOrDurationChanged =
+        widget.curve != oldWidget.curve ||
+        widget.duration != oldWidget.duration;
+    final bool needsRebuild =
+        geometryChanged ||
+        colorChanged ||
+        fontChanged ||
+        curveOrDurationChanged;
 
     if (needsRebuild) {
       _rebuildFor(
@@ -601,11 +632,6 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
         colorChanged: colorChanged,
         geometryChanged: geometryChanged,
       );
-    } else if (widget.curve != oldWidget.curve ||
-        widget.duration != oldWidget.duration) {
-      _controller.duration = _resolvedDuration(context);
-      _curved.dispose();
-      _curved = CurvedAnimation(parent: _controller, curve: widget.curve);
     }
   }
 
@@ -626,18 +652,19 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   }) {
     // Resync unconditionally (a cheap no-op assignment when unchanged) so a
     // `curve`/`duration` change landing in the same widget update as
-    // `target`/`style`/color etc. isn't silently dropped — this method is
-    // the only rebuild path that change can arrive through, since the
-    // `else if` branch in `didUpdateWidget` that otherwise handles a
-    // curve/duration-only change is never reached when `needsRebuild` is
-    // also true. `_controller.duration` is otherwise only written inside
-    // the `targetChanged || colorChanged || interrupting` check below, so a
-    // `duration` change alongside e.g. an `options`-only rebuild while at
-    // rest would otherwise not apply until whatever transition starts next.
-    // `curve` itself isn't swapped in yet here — see below — so this and
-    // every other `_curved.value` read up to that point still reflects
-    // `widget.curve`'s *old* value applied to the controller's raw progress,
-    // i.e. what was actually on screen last frame.
+    // `target`/`style`/color etc. isn't silently dropped — `didUpdateWidget`
+    // routes every curve/duration change through this method (folded into
+    // `needsRebuild` via `curveOrDurationChanged`), whether or not anything
+    // else changed alongside it, so this is the only rebuild path that
+    // change can ever arrive through. `_controller.duration` is otherwise
+    // only written inside the `targetChanged || colorChanged || interrupting`
+    // check below, so a `duration` change alongside e.g. an `options`-only
+    // rebuild while at rest would otherwise not apply until whatever
+    // transition starts next. `curve` itself isn't swapped in yet here — see
+    // below — so this and every other `_curved.value` read up to that point
+    // still reflects `widget.curve`'s *old* value applied to the
+    // controller's raw progress, i.e. what was actually on screen last
+    // frame.
     _controller.duration = _resolvedDuration(context);
     final bool interrupting = _controller.isAnimating;
     final MorphSource from = interrupting

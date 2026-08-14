@@ -405,6 +405,14 @@ class TextMorph {
     };
 
     final int slotCount = ops.length;
+    // Each slot below builds its own independent PathMorph from that one
+    // glyph's own (typically small) contour count — which never looks
+    // "large" to PathMorph's own internal pool-size scaling no matter how
+    // many *other* slots exist alongside it. Passing this pool-size-aware
+    // cap to every one of them bounds their *aggregate* construction cost
+    // the same way PathMorph already bounds a single oversized pool's own
+    // — see PathMorph.vertexCapForPoolSize.
+    final int perGlyphVertexCap = PathMorph.vertexCapForPoolSize(slotCount);
     return <_Slot>[
       for (int i = 0; i < slotCount; i++)
         _buildSlot(
@@ -420,6 +428,7 @@ class TextMorph {
           fromFontSize,
           toFontSize,
           cache,
+          perGlyphVertexCap,
         ),
     ];
   }
@@ -646,9 +655,25 @@ class TextMorph {
     // `windowedT(t, 0.0, 1.0)` reduces to `t` unchanged.
     final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
-    ui.Path? local = _localShapeUnionAt(t);
+    final ({ui.Path? path, List<ui.Rect> slotBounds}) shapeUnion =
+        _localShapeUnionAt(t);
+    ui.Path? local = shapeUnion.path;
+    // Seeded with each shape-mode slot's *own* bounds — not
+    // `shapeUnion.path?.getBounds()`'s one bounding box of the whole
+    // shape-mode union — or `_mergeDisjoint` below would treat a
+    // cross-fade glyph as "overlapping" whenever it merely falls inside
+    // that one aggregate box's x/y span, which for ordinary left-to-right
+    // text is basically always true for any cross-fade glyph sitting
+    // between two shape-mode ones, even though it doesn't touch either
+    // glyph's actual ink (regression: this used to reintroduce the exact
+    // O(n²)-or-worse `Path.combine(union, ...)` cost per cross-fade glyph
+    // that `_mergeDisjoint`'s bounds-aware fast path — and the settled-slot
+    // caching this whole file is built around — exist to avoid). A
+    // collapsed (zero-area) slot's empty bounds are dropped, matching
+    // `_mergeDisjoint`'s own "nothing to overlap" treatment of one.
     final List<ui.Rect> placedBounds = <ui.Rect>[
-      if (local != null) local.getBounds(),
+      for (final ui.Rect bounds in shapeUnion.slotBounds)
+        if (!bounds.isEmpty) bounds,
     ];
     for (final _Slot slot in _slots) {
       if (slot.mode != _RenderMode.crossFade) continue;
@@ -690,12 +715,24 @@ class TextMorph {
   ///   with `k` active (not-yet-settled) slots out of `n` total then only
   ///   pays for `k` fresh [_mergeDisjoint] calls plus one merging in the
   ///   cached settled result, instead of `n` calls from scratch.
-  ui.Path? _localShapeUnionAt(double t) {
+  ///
+  /// `slotBounds` is every shape-mode slot's own individual bounds (not one
+  /// bounding box of the whole merged `path`) — [pathAt] needs this
+  /// per-slot granularity to test each cross-fade glyph against, since
+  /// testing it against `path`'s own aggregate bounds instead would treat
+  /// any cross-fade glyph inside that aggregate's x/y span as "overlapping"
+  /// regardless of whether it touches any shape-mode slot's actual ink. A
+  /// settled slot's bounds come from its own cached `localPathAt` result
+  /// (cheap — see there), so this costs one `getBounds()` per shape-mode
+  /// slot regardless of settled state, never a fresh geometry rebuild.
+  ({ui.Path? path, List<ui.Rect> slotBounds}) _localShapeUnionAt(double t) {
     final List<_Slot> shapeSlots = <_Slot>[
       for (final _Slot slot in _slots)
         if (slot.mode == _RenderMode.shape) slot,
     ];
-    if (shapeSlots.isEmpty) return null;
+    if (shapeSlots.isEmpty) {
+      return (path: null, slotBounds: const <ui.Rect>[]);
+    }
 
     final List<double> effectiveTs = <double>[
       for (final _Slot slot in shapeSlots) slot.windowed(t),
@@ -748,7 +785,15 @@ class TextMorph {
       );
       combined = _mergeDisjoint(combined, placedBounds, local);
     }
-    return combined;
+    return (
+      path: combined,
+      slotBounds: <ui.Rect>[
+        for (int i = 0; i < shapeSlots.length; i++)
+          shapeSlots[i]
+              .localPathAt(effectiveTs[i], _pulseScale(effectiveTs[i]))
+              .getBounds(),
+      ],
+    );
   }
 
   static bool _intListEquals(List<int> a, List<int> b) {
@@ -838,7 +883,7 @@ class TextMorph {
     // non-finite `t` needs pinning here too, not just for slot geometry.
     final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
-    final ui.Path? local = _localShapeUnionAt(t);
+    final ui.Path? local = _localShapeUnionAt(t).path;
     final ui.Path shapePath = local == null
         ? ui.Path()
         : (centerOffset == 0.0
@@ -957,17 +1002,29 @@ class TextMorph {
     if (_idlePulseAmount == 0.0 || !_idlePulseAmount.isFinite || !t.isFinite) {
       return 1.0;
     }
-    // `idlePulseAmount`'s own `>= -1.0` range check (`MorphOptions`'s
-    // constructor assert) is stripped in release builds, so an
-    // out-of-range value reaching here is clamped rather than passed
-    // straight into the scale factor below — otherwise a large-magnitude
-    // negative value would push `1 + idlePulseAmount * sin(pi * t)`
-    // negative, inverting every glyph point around its bounding-box center
-    // at the animation midpoint instead of merely shrinking it.
+    // `idlePulseAmount` has no assert-based range check of its own at all
+    // (see `MorphOptions.idlePulseAmount`'s doc) — a large-magnitude
+    // negative value would otherwise push `1 + idlePulseAmount * sin(pi *
+    // t)` negative, inverting every glyph point around its bounding-box
+    // center instead of merely shrinking it. Clamped defensively here,
+    // where it's actually applied, rather than rejected at construction.
     final double clampedAmount = _idlePulseAmount < -1.0
         ? -1.0
         : _idlePulseAmount;
-    return 1.0 + clampedAmount * math.sin(math.pi * t);
+    final double scale = 1.0 + clampedAmount * math.sin(math.pi * t);
+    // The clamp above only bounds the *amount* against `t` staying within
+    // `[0, 1]`, where `sin(pi * t) >= 0` — but `t` here is a slot's own
+    // `effectiveT`, which deliberately keeps extrapolating past `[0, 1]`
+    // under an overshoot curve (e.g. `Curves.elasticOut`; see
+    // `_Slot.windowed`). For `t` outside `[0, 1]`, `sin(pi * t)` goes
+    // negative, and even a merely large *positive* `idlePulseAmount` (never
+    // clamped above, since only the negative direction can invert when `t`
+    // stays in range) can then push `scale` negative too — inverting the
+    // glyph for that frame instead of the intended breathing pulse. Clamped
+    // to a floor of `0.0` (a glyph collapsed to a point, the same floor
+    // `clampedAmount == -1.0` already reaches at `t = 0.5` above) rather
+    // than left unbounded.
+    return scale < 0.0 ? 0.0 : scale;
   }
 
   // Positions a glyph outline at [x] (its horizontal offset within the
@@ -1025,6 +1082,7 @@ class TextMorph {
     double fromFontSize,
     double toFontSize,
     MorphCache? cache,
+    int perGlyphVertexCap,
   ) {
     // Each glyph gets its own PathMorph, which would otherwise all draw the
     // identical "first" wobble lobe count/phase from a freshly-seeded
@@ -1042,6 +1100,7 @@ class TextMorph {
         useAreaCorrectedPop: options.useAreaCorrectedPop,
         selfWobbleDetour: options.selfWobbleDetour,
         selfWobbleSeed: effectiveWobbleSeed,
+        maxVerticesPerContourOverride: perGlyphVertexCap,
       );
       if (cache == null) return build();
       // Keyed by each glyph's own source character(s) rather than the
