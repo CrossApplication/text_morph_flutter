@@ -376,7 +376,7 @@ class PathMorph {
 
   static ui.Offset _firstMoveToOrZero(List<PathCommand> commands) {
     for (final PathCommand cmd in commands) {
-      if (cmd is MoveTo) return ui.Offset(cmd.x, cmd.y);
+      if (cmd is MoveTo) return _sanitizedOffset(ui.Offset(cmd.x, cmd.y));
     }
     return ui.Offset.zero;
   }
@@ -505,17 +505,16 @@ class PathMorph {
   /// different the two letterforms actually are, since both sides have
   /// exactly one contour to pair against the other — `unmatchedFraction`
   /// alone can't tell a near-identical shape from a completely different
-  /// one. This metric measures that directly: for each matched pair, the
-  /// average distance each of [alignContourPair]'s corresponding vertices
-  /// must travel, normalized by that pair's own size (`sqrt(area)`, so a
-  /// large glyph and a tiny accent are judged on the same relative scale)
-  /// — then averaged across all matched pairs. `0` means every matched
-  /// pair is (close to) the exact same shape; larger values mean the
-  /// matched shapes differ more, unbounded above in principle (e.g. a
-  /// point turning into a shape far from its own centroid could exceed
-  /// `1`) but in practice landing well under `1` for ordinary letterform
-  /// pairs and approaching or exceeding it for pairs that look nothing
-  /// alike.
+  /// one. This metric measures that directly: for each matched pair,
+  /// `1 - intersection-over-union` of the two contours' silhouettes, each
+  /// centered on its own centroid and scaled by `sqrt(area)` (so a large
+  /// glyph and a tiny accent are judged on the same relative scale), sampled
+  /// on a fixed grid — then averaged across all matched pairs. `0` means
+  /// every matched pair's silhouette is (close to) a perfect overlap;
+  /// values approach `1` as the matched shapes' silhouettes overlap less,
+  /// with a per-vertex-distance fallback for the degenerate case where both
+  /// normalized silhouettes collapse to the same point or line (see
+  /// `_shapeDissimilarity`).
   double get matchedShapeDissimilarity {
     final Iterable<double> residuals = _pairs
         .where((_ContourPair pair) => pair.kind == _PairKind.matched)
