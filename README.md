@@ -288,6 +288,8 @@ shape morphing).
 
   | Ceiling | Bound | Fallback once exceeded |
   |---|---|---|
+  | `TextSource` UTF-16 code units laid out | 4096 | Excess characters (and any dangling surrogate/combining mark at the cut point) are dropped rather than laid out. |
+  | Glyphs per side, per-glyph slot alignment (`stagger`/`GlyphAlignment.byIndex`/`.diff`) | 2000 | Falls back to `GlyphAlignment.wholePath` instead of building per-glyph slots. |
   | Glyphs per side, `GlyphAlignment.diff` | 400 | Skips the O(n·m) edit-distance alignment and pairs by index (`byIndex`) instead. |
   | Contours per pool, hole classification | 300 | Skips the O(n²) nesting test; every contour in the pool is treated as solid. |
   | Contours per role group, proximity match | 200 | Skips the O(m·n) cost-matrix search and pairs purely by area rank instead. |

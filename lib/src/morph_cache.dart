@@ -40,8 +40,14 @@ class MorphCache {
   /// against blank) comfortably covers every digit-to-digit transition in a
   /// base-10 ticker; a search-suggestion list benefits from sizing to its
   /// candidate count instead. Sized too small, entries evict before they get
-  /// reused and the cache pays bookkeeping cost for no benefit; there's no
-  /// harm beyond memory in sizing it generously.
+  /// reused and the cache pays bookkeeping cost for no benefit. Sized too
+  /// large, note that entries vary widely in weight rather than being
+  /// uniformly cheap: a `GlyphAlignment.wholePath` entry for a long string
+  /// holds a whole flattened source's worth of contour pairs plus their
+  /// built `Path`s/bounds, easily tens of MB for content near
+  /// `TextSource`'s 4096-character ceiling — so a generous `maxSize` scales
+  /// worst-case memory with entry count, not just bookkeeping cost. Size to
+  /// what your content actually replays, not larger "to be safe".
   ///
   /// Throws [ArgumentError] if [maxSize] is 0 or less.
   MorphCache({int maxSize = 64})
