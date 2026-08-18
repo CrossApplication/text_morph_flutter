@@ -228,12 +228,32 @@ class TextSource extends MorphSource {
     TextAlign alignment = TextAlign.left,
   }) {
     final String bounded = _bounded(text);
-    return TextLayout(font).layout(
-      rtlScript ? _mirroredForRtl(bounded) : _stripIsolateMarkers(bounded),
-      fontSize: fontSize,
-      maxWidth: maxWidth,
-      alignment: alignment,
-    );
+    final String prepared = rtlScript
+        ? _mirroredForRtl(bounded)
+        : _stripIsolateMarkers(bounded);
+    try {
+      return TextLayout(font).layout(
+        prepared,
+        fontSize: fontSize,
+        maxWidth: maxWidth,
+        alignment: alignment,
+      );
+    } on FontParseException {
+      // GSUB ligature evaluation can exceed glyph_path's per-call budget
+      // (ResourceLimits.maxLigatureEvalOps) even for a well-formed font,
+      // given text that drives a ligature-heavy font's rule set hard
+      // enough — per TextLayout.layout's own doc, this is the one parse
+      // failure glyph_path doesn't already swallow internally. Retrying
+      // with ligatures off sidesteps exactly that code path, trading
+      // ligature substitution for a layout that doesn't throw.
+      return TextLayout(font).layout(
+        prepared,
+        fontSize: fontSize,
+        maxWidth: maxWidth,
+        alignment: alignment,
+        ligatures: false,
+      );
+    }
   }
 
   /// Hard cap on how many UTF-16 code units of [text] this source lays
