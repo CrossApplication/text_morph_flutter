@@ -224,13 +224,16 @@ class TextMorph {
     // defensively at the point of use, not by an assert here — see
     // _staggerWindow, which clamps in-range and falls back to "no stagger"
     // for a non-finite value in every build mode, not just debug.
-    final double resolvedFromFontSize = fromFontSize ?? fontSize;
+    final double resolvedFromFontSize = _sanitizedFontSize(
+      fromFontSize ?? fontSize,
+    );
+    final double resolvedToFontSize = _sanitizedFontSize(fontSize);
     final List<GlyphPathResult> fromGlyphs = from.resolveElements(
       resolvedFromFontSize,
       textAlign: textAlign,
     );
     final List<GlyphPathResult> toGlyphs = to.resolveElements(
-      fontSize,
+      resolvedToFontSize,
       textAlign: textAlign,
     );
 
@@ -307,7 +310,7 @@ class TextMorph {
             (from as TextSource).font,
             (to as TextSource).font,
             resolvedFromFontSize,
-            fontSize,
+            resolvedToFontSize,
             cache,
           )
         : _buildWholePathSlots(
@@ -318,7 +321,7 @@ class TextMorph {
             from,
             to,
             resolvedFromFontSize,
-            fontSize,
+            resolvedToFontSize,
             textAlign,
             cache,
           );
@@ -328,9 +331,23 @@ class TextMorph {
       fromWidth: _lineWidth(fromGlyphs),
       toWidth: _lineWidth(toGlyphs),
       fromHeight: from.referenceHeight(resolvedFromFontSize),
-      toHeight: to.referenceHeight(fontSize),
+      toHeight: to.referenceHeight(resolvedToFontSize),
       idlePulseAmount: options.idlePulseAmount,
     );
+  }
+
+  // glyph_path's Font.generateGlyphPaths/TextLayout.layout both validate
+  // fontSize as finite, positive, and at most ResourceLimits.maxFontSize
+  // (1e6), throwing ArgumentError when it isn't — unlike `Morph`'s own
+  // `assert(fontSize > 0)`, that isn't compiled out of release builds, so
+  // an invalid value reaching resolveElements unchecked (e.g. 0 from a
+  // collapsed layout constraint) would crash release too. Sanitized once
+  // here, the same defensive-clamp-at-point-of-use pattern every other
+  // invalid-input guard in this file follows, rather than left to `assert`
+  // alone.
+  static double _sanitizedFontSize(double value) {
+    const double maxFontSize = 1e6;
+    return (value.isFinite && value > 0 && value <= maxFontSize) ? value : 1.0;
   }
 
   /// Whether [from]/[to] can be aligned glyph-by-glyph rather than as a
@@ -721,10 +738,12 @@ class TextMorph {
   /// per-slot granularity to test each cross-fade glyph against, since
   /// testing it against `path`'s own aggregate bounds instead would treat
   /// any cross-fade glyph inside that aggregate's x/y span as "overlapping"
-  /// regardless of whether it touches any shape-mode slot's actual ink. A
-  /// settled slot's bounds come from its own cached `localPathAt` result
-  /// (cheap — see there), so this costs one `getBounds()` per shape-mode
-  /// slot regardless of settled state, never a fresh geometry rebuild.
+  /// regardless of whether it touches any shape-mode slot's actual ink. An
+  /// active slot's bounds are read off the exact `local` path already built
+  /// for it below (never a second `localPathAt` call); a settled slot's
+  /// bounds come from its own cached `localPathAt` result (cheap — see
+  /// there). Either way this costs one `getBounds()` per shape-mode slot,
+  /// never a fresh geometry rebuild just to learn its bounds.
   ({ui.Path? path, List<ui.Rect> slotBounds}) _localShapeUnionAt(double t) {
     final List<_Slot> shapeSlots = <_Slot>[
       for (final _Slot slot in _slots)
@@ -777,21 +796,35 @@ class TextMorph {
     if (settledUnion != null) {
       combined = _mergeDisjoint(combined, placedBounds, settledUnion);
     }
+    // Bounds for a still-active slot are captured from the exact `local`
+    // this loop already built for `combined` above, instead of the second
+    // `localPathAt` call below the loop used to make for every slot: unlike
+    // a settled slot (whose `localPathAt` is a guaranteed cache hit
+    // regardless of the scale argument — see its doc), an active slot's
+    // `localPathAt` re-runs `PathMorph.pathAt` from scratch each call, so
+    // asking for it twice with identical arguments doubled this method's
+    // hottest-path cost for every frame any slot was still mid-transition.
+    final List<ui.Rect?> activeBounds = List<ui.Rect?>.filled(
+      shapeSlots.length,
+      null,
+    );
     for (int i = 0; i < shapeSlots.length; i++) {
       if (state[i] != 0) continue;
       final ui.Path local = shapeSlots[i].localPathAt(
         effectiveTs[i],
         _pulseScale(effectiveTs[i]),
       );
+      activeBounds[i] = local.getBounds();
       combined = _mergeDisjoint(combined, placedBounds, local);
     }
     return (
       path: combined,
       slotBounds: <ui.Rect>[
         for (int i = 0; i < shapeSlots.length; i++)
-          shapeSlots[i]
-              .localPathAt(effectiveTs[i], _pulseScale(effectiveTs[i]))
-              .getBounds(),
+          activeBounds[i] ??
+              shapeSlots[i]
+                  .localPathAt(effectiveTs[i], _pulseScale(effectiveTs[i]))
+                  .getBounds(),
       ],
     );
   }
@@ -1383,7 +1416,14 @@ class TextMorph {
       final double right = glyph.positionX + glyph.advanceWidth;
       if (right > maxX) maxX = right;
     }
-    return maxX - minX;
+    final double width = maxX - minX;
+    // A corrupted/malicious font (or a non-finite fontSize/scale upstream)
+    // can produce a non-finite `positionX`/`advanceWidth`, which leaves
+    // every comparison above false and `minX`/`maxX` stuck at their
+    // sentinel values — falling back to 0 here keeps that from propagating
+    // into `pathAt`/`frameAt`'s centerOffset lerp, mirroring
+    // `referenceHeight`'s identical class of guard.
+    return width.isFinite ? width : 0.0;
   }
 
   static double _lerp(double a, double b, double t) => a + (b - a) * t;

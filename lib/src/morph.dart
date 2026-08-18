@@ -332,8 +332,23 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   late final _LerpField<Color?> _strokeColor;
   late final _LerpField<double> _strokeWidth;
 
-  double _resolvedFontSize(BuildContext context) =>
-      MediaQuery.textScalerOf(context).scale(widget.fontSize);
+  double _resolvedFontSize(BuildContext context) => _sanitizedFontSize(
+    MediaQuery.textScalerOf(context).scale(widget.fontSize),
+  );
+
+  // `widget.font.generateGlyphPaths`/`TextMorph.between` both validate
+  // fontSize as finite, positive, and at most 1e6, throwing ArgumentError
+  // (not swallowed anywhere in this class) when it isn't — this class's own
+  // `assert(fontSize > 0)` compiles out in release builds, so a bad
+  // `widget.fontSize` (or a `MediaQuery.textScaler` that pushes it out of
+  // range) reaching `_metricsFor`/`_buildMorph` unchecked would crash
+  // release too. Sanitized at every point `widget.fontSize` feeds one of
+  // those calls, mirroring `TextMorph._sanitizedFontSize`'s identical guard
+  // for the same contract.
+  static double _sanitizedFontSize(double value) {
+    const double maxFontSize = 1e6;
+    return (value.isFinite && value > 0 && value <= maxFontSize) ? value : 1.0;
+  }
 
   // Shared by `_resolvedColor`/`_resolvedStrokeColor`/`_resolvedStrokeWidth`
   // below — each is the same "swap in the high-contrast override while
@@ -392,14 +407,14 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     // `TextDirection.ltr` guess here only as placeholders for that first
     // comparison to land against.
     _resolvedLineAlign = _resolveLineAlign(widget.textAlign, TextDirection.ltr);
+    _morphFontSize = _sanitizedFontSize(widget.fontSize);
     _morph = _buildMorph(
       from: widget.target,
       to: widget.target,
-      fontSize: widget.fontSize,
+      fontSize: _morphFontSize,
       textAlign: _resolvedLineAlign,
     );
-    _morphFontSize = widget.fontSize;
-    final (double ascender, double descender) = _metricsFor(widget.fontSize);
+    final (double ascender, double descender) = _metricsFor(_morphFontSize);
     _ascender = _LerpField<double>(ascender, _lerpD);
     _descender = _LerpField<double>(descender, _lerpD);
     _color = _LerpField<Color>(widget.color, _lerpColor);

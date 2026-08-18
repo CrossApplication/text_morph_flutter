@@ -179,6 +179,25 @@ void main() {
     );
 
     testWidgets(
+      'a fontSize that passes the assert(fontSize > 0) constructor check '
+      'but is otherwise invalid for glyph_path (non-finite, or past its '
+      '1e6 ceiling) does not crash mounting/rebuilding (regression: '
+      'Morph._metricsFor called widget.font.generateGlyphPaths with the '
+      'raw fontSize, which glyph_path itself validates via an '
+      'ArgumentError not compiled out of release builds)',
+      (WidgetTester tester) async {
+        final TextSource target = TextSource(font: font, text: 'A');
+        await tester.pumpWidget(
+          buildApp(target: target, fontSize: double.infinity),
+        );
+        await tester.pump();
+
+        await tester.pumpWidget(buildApp(target: target, fontSize: 2e6));
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'a target change paired with a fontSize change animates the size '
       'alongside the shape instead of snapping "from" to the new size the '
       'instant the transition starts',

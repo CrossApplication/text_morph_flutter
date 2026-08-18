@@ -30,6 +30,28 @@ class _SnapshotSource extends MorphSource {
   }) => _morph.currentGlyphsAt(_t);
 }
 
+/// A [MorphSource] reporting one glyph with a non-finite `positionX` —
+/// standing in for a corrupted font's bad advance-width metrics, to
+/// exercise `TextMorph._lineWidth`'s non-finite guard without needing an
+/// actual malformed font fixture.
+class _NonFiniteGlyphSource extends MorphSource {
+  const _NonFiniteGlyphSource();
+
+  @override
+  List<GlyphPathResult> resolveElements(
+    double fontSize, {
+    required TextAlign textAlign,
+  }) => <GlyphPathResult>[
+    GlyphPathResult(
+      contours: const <Contour>[],
+      positionX: double.nan,
+      advanceWidth: 10,
+      bounds: const GlyphBounds.zero(),
+      sourceText: 'x',
+    ),
+  ];
+}
+
 /// A single-contour square — the exact shape doesn't matter for the tests
 /// using it, only that it's a valid [ShapeSource] input.
 Contour _squareContour() {
@@ -1274,6 +1296,57 @@ void main() {
           expect(bounds.isEmpty, isFalse, reason: 't=$t non-degenerate');
         }
       });
+    });
+
+    group('fontSize sanitization', () {
+      for (final double badFontSize in <double>[
+        0,
+        -10,
+        double.nan,
+        double.infinity,
+        2e6,
+      ]) {
+        test('TextMorph.between with fontSize: $badFontSize does not throw '
+            '(regression: glyph_path validates fontSize with an '
+            'ArgumentError that reaches resolveElements uncaught — unlike '
+            '`Morph`\'s own `assert(fontSize > 0)`, that check is not '
+            'compiled out of release builds)', () {
+          expect(
+            () => TextMorph.between(
+              from: TextSource(font: font, text: 'a'),
+              to: TextSource(font: font, text: 'b'),
+              fontSize: badFontSize,
+            ),
+            returnsNormally,
+          );
+        });
+
+        test('TextMorph.between with fromFontSize: $badFontSize does not '
+            'throw', () {
+          expect(
+            () => TextMorph.between(
+              from: TextSource(font: font, text: 'a'),
+              to: TextSource(font: font, text: 'b'),
+              fontSize: _fontSize,
+              fromFontSize: badFontSize,
+            ),
+            returnsNormally,
+          );
+        });
+      }
+    });
+
+    test('widthAt stays finite even when a MorphSource reports a '
+        'non-finite glyph positionX, e.g. from a corrupted font '
+        '(regression: _lineWidth\'s minX/maxX sentinels were never '
+        'updated by a non-finite comparison, so it returned -Infinity — '
+        'unlike referenceHeight\'s identical class of guard)', () {
+      final TextMorph morph = TextMorph.between(
+        from: TextSource(font: font, text: 'a'),
+        to: const _NonFiniteGlyphSource(),
+        fontSize: _fontSize,
+      );
+      expect(morph.widthAt(1).isFinite, isTrue);
     });
 
     test('pathAt with shape-mode and cross-fade slots interleaved stays '
