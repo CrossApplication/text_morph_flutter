@@ -6,6 +6,29 @@ version: 1.0.0
 homepage: https://github.com/CrossApplication/text_morph_flutter
 repository: https://github.com/CrossApplication/text_morph_flutter
 
+topics:
+  - animation
+  - text
+  - transition
+  - shape
+  - vector-graphics
+
+screenshots:
+  - description: 'Word to icon: text morphs into a multi-contour shape with a hole via ShapeSource.fromPath.'
+    path: doc/media/icon-morph.gif
+  - description: 'App logo reveal: a shape-cloud burst settles into a large ShapeSource mark.'
+    path: doc/media/app-logo.gif
+  - description: 'Send to Sending to done: a button label morphs straight into a checkmark instead of swapping icons.'
+    path: doc/media/button-state.gif
+  - description: "Dashboard ticker: only the digits that actually changed animate, so a refreshing number doesn't flicker."
+    path: doc/media/ticker.gif
+  - description: 'Search suggestions: the shared prefix stays put while only the diverging suffix morphs in.'
+    path: doc/media/search-suggestion.gif
+  - description: 'Quote carousel: line count changes between quotes and the paragraph reflows instead of jump-cutting.'
+    path: doc/media/quote-carousel.gif
+  - description: 'Onboarding walkthrough: multi-line TextSource, textAlign, and color morph working together.'
+    path: doc/media/onboarding.gif
+
 environment:
   sdk: '>=3.8.0 <4.0.0'
   flutter: '>=3.44.0'
