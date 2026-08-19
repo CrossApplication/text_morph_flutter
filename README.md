@@ -85,7 +85,7 @@ _Onboarding walkthrough — start here to see multi-line
 [`TextSource`](#key-concepts), [`textAlign`](#key-concepts), and color morph
 working together before diving into the API._
 
-All seven demos live in `example/text_morph_demo` — see
+All seven demos live in `example/` — see
 [Running the example app](#running-the-example-app) to try them yourself.
 
 ## Installation
@@ -242,7 +242,7 @@ Two enums it builds on, first:
 ## Running the example app
 
 ```
-cd example/text_morph_demo
+cd example
 flutter run -d macos   # or chrome, ios, etc.
 ```
 
@@ -303,7 +303,7 @@ See `CHANGELOG.md` for the full history of features and fixes.
 ## Contributing
 
 After cloning, `flutter pub get` sets up all dependencies, including the
-example app's own (`cd example/text_morph_demo && flutter pub get`).
+example app's own (`cd example && flutter pub get`).
 
 ```sh
 # 1. Format the code

@@ -13,7 +13,7 @@ dependencies:
 
   glyph_path: '>=2.0.0 <3.0.0'
   text_morph_flutter:
-    path: ../../
+    path: ../
 
 dev_dependencies:
   flutter_test:
