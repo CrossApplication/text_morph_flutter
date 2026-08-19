@@ -4,7 +4,7 @@ analyzer:
   exclude:
     # Self-contained nested Flutter app with its own pubspec/analysis_options;
     # analyzed independently, not as part of this package.
-    - example/text_morph_demo/**
+    - example/**
     - build/**
     - android/**
     - ios/**
