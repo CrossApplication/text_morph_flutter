@@ -1243,6 +1243,60 @@ void main() {
       );
 
       testWidgets(
+        'changing viewInsets (an aspect Morph never reads, as happens every '
+        'frame during a keyboard show/hide animation) does not rebuild '
+        'Morph (regression: highContrast/disableAnimations used to be read '
+        'via the unscoped MediaQuery.of, which subscribes to every '
+        'MediaQueryData aspect, so any unrelated MediaQuery change also '
+        'marked Morph dirty for rebuild)',
+        (WidgetTester tester) async {
+          final TextSource target = TextSource(font: font, text: 'A');
+          // Constructed once and reused as the same object reference across
+          // both pumps below, so the only thing that actually changes in
+          // the tree is the ancestor MediaQuery's data — isolating the
+          // MediaQuery dependency mechanism from an ordinary
+          // widget-identity-driven rebuild.
+          final Morph morphWidget = Morph(
+            font: font,
+            target: target,
+            fontSize: _fontSize,
+          );
+
+          Widget app(EdgeInsets insets) => MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(viewInsets: insets),
+              child: SizedBox(width: 400, height: 400, child: morphWidget),
+            ),
+          );
+
+          CustomPainter? currentPainter() => tester
+              .widget<CustomPaint>(
+                find.descendant(
+                  of: find.byType(Morph),
+                  matching: find.byType(CustomPaint),
+                ),
+              )
+              .painter;
+
+          await tester.pumpWidget(app(EdgeInsets.zero));
+          await tester.pumpAndSettle();
+          final CustomPainter? painterBefore = currentPainter();
+
+          await tester.pumpWidget(app(const EdgeInsets.only(bottom: 300)));
+          await tester.pumpAndSettle();
+          final CustomPainter? painterAfter = currentPainter();
+
+          expect(
+            identical(painterBefore, painterAfter),
+            isTrue,
+            reason:
+                'Morph should not rebuild from an unrelated MediaQuery '
+                'change',
+          );
+        },
+      );
+
+      testWidgets(
         'highContrastStrokeColor can add an outline under high contrast to '
         'a shape that is otherwise strokeless',
         (WidgetTester tester) async {

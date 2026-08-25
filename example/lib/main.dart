@@ -313,10 +313,11 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   }
 
   Future<void> _loadFont() async {
-    final data = await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
-    setState(() {
-      _font = Font.parse(data.buffer.asUint8List());
-    });
+    final ByteData data = await rootBundle.load(
+      'assets/fonts/NotoSans-Regular.ttf',
+    );
+    if (!mounted) return;
+    setState(() => _font = Font.parse(data.buffer.asUint8List()));
   }
 
   void _selectPreset(int index) {

@@ -404,8 +404,9 @@ class TextMorph {
   ) {
     // Exhaustive over GlyphAlignment (not just an if/else on `byIndex`) so a
     // future value added to the enum fails to compile here instead of
-    // silently falling through to `diff`'s branch — see CLAUDE.md's
-    // append-only-as-breaking-change invariant for this enum.
+    // silently falling through to `diff`'s branch — GlyphAlignment is
+    // exported public API, so adding a value to it is a breaking change and
+    // must fail loudly here rather than fall through silently.
     // `GlyphAlignment.wholePath` can't actually reach this function (the
     // caller filters it out before calling `_buildAlignedSlots` at all —
     // see `TextMorph.between`), so its arm is a defensive "can't happen".
@@ -543,8 +544,9 @@ class TextMorph {
   /// decision only lives in one place.
   ///
   /// Exhaustive over [MorphStyle] so a future value fails to compile here
-  /// instead of silently falling through to `shape`'s branch — see
-  /// CLAUDE.md's append-only-as-breaking-change invariant for this enum.
+  /// instead of silently falling through to `shape`'s branch — [MorphStyle]
+  /// is exported public API, so adding a value to it is a breaking change
+  /// and must fail loudly here rather than fall through silently.
   /// Both call sites handle [MorphStyle.crossFade] via an early return
   /// before ever building a [PathMorph] to pass in here, so that arm is a
   /// defensive "can't happen".

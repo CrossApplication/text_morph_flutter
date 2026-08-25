@@ -361,7 +361,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
     BuildContext context,
     T normal,
     T? highContrast,
-  ) => MediaQuery.of(context).highContrast && highContrast != null
+  ) => MediaQuery.highContrastOf(context) && highContrast != null
       ? highContrast
       : normal;
 
@@ -386,9 +386,7 @@ class _MorphState extends State<Morph> with SingleTickerProviderStateMixin {
   // each time a transition is about to start rather than cached, since it
   // can change at runtime independently of any `Morph` field.
   Duration _resolvedDuration(BuildContext context) =>
-      MediaQuery.of(context).disableAnimations
-      ? Duration.zero
-      : widget.duration;
+      MediaQuery.disableAnimationsOf(context) ? Duration.zero : widget.duration;
 
   @override
   void initState() {

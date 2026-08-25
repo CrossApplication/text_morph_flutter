@@ -140,6 +140,12 @@ Initial release.
   count (640 glyphs took 6.3s for a single frame); it now stays close to
   linear (roughly 280ms for the same case, across a full 61-frame
   transition).
+- `Morph` now reads `highContrast`/`disableAnimations` via `MediaQuery`'s
+  aspect-scoped accessors (`MediaQuery.highContrastOf`/
+  `MediaQuery.disableAnimationsOf`) instead of `MediaQuery.of`, which
+  subscribed to every `MediaQueryData` aspect — an unrelated change (e.g.
+  `viewInsets` during a keyboard show/hide animation) no longer triggers a
+  rebuild.
 
 ### Known limitations
 
