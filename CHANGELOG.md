@@ -132,6 +132,14 @@ Initial release.
   and bounds built from that contour, so per-frame compositing
   (`_solidsMinusHoles`) reuses them instead of replaying the same settled
   contour's commands into a fresh `Path` and re-measuring it every frame.
+- `TextMorph`'s per-frame slot compositing now scopes each `Path.combine`
+  union to the specific cluster of overlapping slots it belongs to,
+  mirroring `PathMorph._solidsMinusHoles`'s clustering, instead of unioning
+  against one ever-growing accumulator over every slot placed so far — a
+  non-zero `stagger` used to make this scale superlinearly with glyph
+  count (640 glyphs took 6.3s for a single frame); it now stays close to
+  linear (roughly 280ms for the same case, across a full 61-frame
+  transition).
 
 ### Known limitations
 

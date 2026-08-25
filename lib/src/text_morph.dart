@@ -87,23 +87,27 @@ class CrossFadeGlyph {
 /// ### Performance
 ///
 /// [pathAt]/[frameAt] run once per animation frame and composite every
-/// slot's positioned outline into one result via [_mergeDisjoint] — a cheap
+/// slot's positioned outline into one result via [_ClusterUnion] — a cheap
 /// `Path.addPath` for a slot whose bounds don't overlap anything already
 /// placed (the common case: glyphs in ordinary text don't overlap each
 /// other), falling back to a real Skia path-boolean union
-/// (`ui.PathOperation.union`) only for a slot that does overlap something —
-/// plain `addPath` alone can't be used unconditionally without silently
-/// dropping any hole a slot's own [PathMorph] cut via
+/// (`ui.PathOperation.union`) only against the specific cluster a slot does
+/// overlap — plain `addPath` alone can't be used unconditionally without
+/// silently dropping any hole a slot's own [PathMorph] cut via
 /// `PathOperation.difference` (see `_positionedGlyphPath`'s doc and
-/// [_mergeDisjoint]'s own doc for how forcing `PathFillType.evenOdd` avoids
-/// that). This keeps per-frame compositing roughly O(n) for ordinary,
-/// non-overlapping text instead of the O(n²)-or-worse an unconditional
-/// union per slot used to cost as accumulated-path complexity grew — a
-/// 500-glyph transition took ~19s for one `pathAt` call under the old
-/// unconditional union, 1,500 glyphs took over 7 minutes, well before
-/// `_maxAlignedGlyphSlots` (2,000) or `_maxDiffAlignmentGlyphs` (400) — the
-/// thresholds meant to bound *unbounded* input — would even engage. This is
-/// on top of each shape-mode slot's own [PathMorph.pathAt] cost — see there.
+/// [_ClusterUnion]'s own doc for how forcing `PathFillType.evenOdd` avoids
+/// that). Scoping each union to only the cluster a new slot actually
+/// overlaps — rather than one ever-growing accumulator over every slot
+/// placed so far — keeps per-frame compositing roughly O(n) for ordinary,
+/// non-overlapping text instead of the O(n²)-or-worse an accumulator-wide
+/// union per slot costs as accumulated-path complexity grows: measured
+/// under a non-zero `stagger` (`byIndex`, one `pathAt` call per frame), 160
+/// glyphs cost 128ms with an accumulator-wide union versus 91ms scoped to
+/// clusters, 320 cost 855ms versus 140ms, and 640 cost 6,305ms versus
+/// 283ms — well before `_maxAlignedGlyphSlots` (2,000) or
+/// `_maxDiffAlignmentGlyphs` (400), the thresholds meant to bound
+/// *unbounded* input, would even engage. This is on top of each shape-mode
+/// slot's own [PathMorph.pathAt] cost — see there.
 /// For a per-glyph-aligned morph (`byIndex`/`diff`) this scales with the
 /// number of glyphs on screen; for `GlyphAlignment.wholePath` it collapses
 /// to a single slot (no per-frame compositing at all), at the cost of
@@ -615,11 +619,11 @@ class TextMorph {
   final double _toHeight;
   final double _idlePulseAmount;
 
-  // Caches [_localShapeUnionAt]'s "currently settled" union across frames —
-  // see there. `_settledMaskCache` records which slots were settled when
-  // `_settledUnionCache` was built, so a later frame can tell whether it's
-  // still valid without recomputing it.
-  ui.Path? _settledUnionCache;
+  // Caches [_localShapeUnionAt]'s "currently settled" cluster union across
+  // frames — see there. `_settledMaskCache` records which slots were
+  // settled when `_settledClusterCache` was built, so a later frame can
+  // tell whether it's still valid without recomputing it.
+  _ClusterUnion? _settledClusterCache;
   List<int>? _settledMaskCache;
 
   /// The interpolated line width at `t` — `lerp(fromWidth, toWidth, t)`,
@@ -672,26 +676,7 @@ class TextMorph {
     // `windowedT(t, 0.0, 1.0)` reduces to `t` unchanged.
     final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
-    final ({ui.Path? path, List<ui.Rect> slotBounds}) shapeUnion =
-        _localShapeUnionAt(t);
-    ui.Path? local = shapeUnion.path;
-    // Seeded with each shape-mode slot's *own* bounds — not
-    // `shapeUnion.path?.getBounds()`'s one bounding box of the whole
-    // shape-mode union — or `_mergeDisjoint` below would treat a
-    // cross-fade glyph as "overlapping" whenever it merely falls inside
-    // that one aggregate box's x/y span, which for ordinary left-to-right
-    // text is basically always true for any cross-fade glyph sitting
-    // between two shape-mode ones, even though it doesn't touch either
-    // glyph's actual ink (regression: this used to reintroduce the exact
-    // O(n²)-or-worse `Path.combine(union, ...)` cost per cross-fade glyph
-    // that `_mergeDisjoint`'s bounds-aware fast path — and the settled-slot
-    // caching this whole file is built around — exist to avoid). A
-    // collapsed (zero-area) slot's empty bounds are dropped, matching
-    // `_mergeDisjoint`'s own "nothing to overlap" treatment of one.
-    final List<ui.Rect> placedBounds = <ui.Rect>[
-      for (final ui.Rect bounds in shapeUnion.slotBounds)
-        if (!bounds.isEmpty) bounds,
-    ];
+    final _ClusterUnion union = _localShapeUnionAt(t);
     for (final _Slot slot in _slots) {
       if (slot.mode != _RenderMode.crossFade) continue;
       final double effectiveT = slot.windowed(t);
@@ -704,8 +689,15 @@ class TextMorph {
         effectiveT,
         _pulseScale(effectiveT),
       );
-      local = _mergeDisjoint(local, placedBounds, glyphLocal);
+      // `union.add` tests overlap against each individual shape-mode
+      // cluster's own bounds — never one aggregate bounding box of the
+      // whole shape union — so a cross-fade glyph sitting between two
+      // shape-mode glyphs, but not actually touching either one's ink,
+      // stays a cheap `addPath` instead of a needless `Path.combine`. See
+      // [_ClusterUnion].
+      union.add(glyphLocal);
     }
+    final ui.Path? local = union.build();
     if (local == null) return ui.Path();
     return centerOffset == 0.0
         ? local
@@ -726,32 +718,25 @@ class TextMorph {
   /// - Per-slot (see `_Slot.localPathAt`): once a slot's own `windowed(t)`
   ///   settles to exactly `0` or `1`, its positioned local outline is fixed
   ///   for the rest of the transition and is built only once.
-  /// - The merge of every *currently* settled slot ("the settled union",
-  ///   cached in `_settledUnionCache`/`_settledMaskCache`): rebuilt only when
-  ///   the specific set of settled slots changes, not every frame. A frame
-  ///   with `k` active (not-yet-settled) slots out of `n` total then only
-  ///   pays for `k` fresh [_mergeDisjoint] calls plus one merging in the
-  ///   cached settled result, instead of `n` calls from scratch.
+  /// - The cluster union of every *currently* settled slot (cached in
+  ///   `_settledClusterCache`/`_settledMaskCache`): rebuilt only when the
+  ///   specific set of settled slots changes, not every frame. A frame with
+  ///   `k` active (not-yet-settled) slots out of `n` total then only pays
+  ///   for `k` fresh [_ClusterUnion.add] calls on top of one cheap
+  ///   [_ClusterUnion.copy] of the cached settled result, instead of `n`
+  ///   calls from scratch.
   ///
-  /// `slotBounds` is every shape-mode slot's own individual bounds (not one
-  /// bounding box of the whole merged `path`) — [pathAt] needs this
-  /// per-slot granularity to test each cross-fade glyph against, since
-  /// testing it against `path`'s own aggregate bounds instead would treat
-  /// any cross-fade glyph inside that aggregate's x/y span as "overlapping"
-  /// regardless of whether it touches any shape-mode slot's actual ink. An
-  /// active slot's bounds are read off the exact `local` path already built
-  /// for it below (never a second `localPathAt` call); a settled slot's
-  /// bounds come from its own cached `localPathAt` result (cheap — see
-  /// there). Either way this costs one `getBounds()` per shape-mode slot,
-  /// never a fresh geometry rebuild just to learn its bounds.
-  ({ui.Path? path, List<ui.Rect> slotBounds}) _localShapeUnionAt(double t) {
+  /// Returns the accumulator itself rather than a flattened [ui.Path]:
+  /// [pathAt] needs to keep merging cross-fade glyphs into these same
+  /// clusters before flattening (see there), so a caller that only wants
+  /// the composited path (like [frameAt]) just calls [_ClusterUnion.build]
+  /// on the result.
+  _ClusterUnion _localShapeUnionAt(double t) {
     final List<_Slot> shapeSlots = <_Slot>[
       for (final _Slot slot in _slots)
         if (slot.mode == _RenderMode.shape) slot,
     ];
-    if (shapeSlots.isEmpty) {
-      return (path: null, slotBounds: const <ui.Rect>[]);
-    }
+    if (shapeSlots.isEmpty) return _ClusterUnion();
 
     final List<double> effectiveTs = <double>[
       for (final _Slot slot in shapeSlots) slot.windowed(t),
@@ -767,66 +752,36 @@ class TextMorph {
         effectiveT == 0.0 ? 1 : (effectiveT == 1.0 ? 2 : 0),
     ];
 
-    ui.Path? settledUnion;
+    _ClusterUnion? settledCluster;
     if (state.contains(1) || state.contains(2)) {
       final List<int>? cachedState = _settledMaskCache;
       if (cachedState != null && _intListEquals(cachedState, state)) {
-        settledUnion = _settledUnionCache;
+        settledCluster = _settledClusterCache;
       } else {
-        final List<ui.Rect> placedBounds = <ui.Rect>[];
+        final _ClusterUnion cluster = _ClusterUnion();
         for (int i = 0; i < shapeSlots.length; i++) {
           if (state[i] == 0) continue;
-          final ui.Path local = shapeSlots[i].localPathAt(effectiveTs[i], 1.0);
-          settledUnion = _mergeDisjoint(settledUnion, placedBounds, local);
+          cluster.add(shapeSlots[i].localPathAt(effectiveTs[i], 1.0));
         }
-        _settledUnionCache = settledUnion;
+        settledCluster = cluster;
+        _settledClusterCache = cluster;
         _settledMaskCache = state;
       }
     }
 
-    // `combined` never starts as `settledUnion` directly (unlike before this
-    // was bounds-aware): `_mergeDisjoint` can now mutate its accumulator in
-    // place via `addPath` when nothing overlaps, and `settledUnion` may be
-    // `_settledUnionCache` itself — mutating that shared instance here would
-    // corrupt it for every future frame that reuses the same settled mask.
-    // Routing it through `_mergeDisjoint` as the first piece produces a
-    // fresh, private copy before anything below can touch it.
-    ui.Path? combined;
-    final List<ui.Rect> placedBounds = <ui.Rect>[];
-    if (settledUnion != null) {
-      combined = _mergeDisjoint(combined, placedBounds, settledUnion);
-    }
-    // Bounds for a still-active slot are captured from the exact `local`
-    // this loop already built for `combined` above, instead of the second
-    // `localPathAt` call below the loop used to make for every slot: unlike
-    // a settled slot (whose `localPathAt` is a guaranteed cache hit
-    // regardless of the scale argument — see its doc), an active slot's
-    // `localPathAt` re-runs `PathMorph.pathAt` from scratch each call, so
-    // asking for it twice with identical arguments doubled this method's
-    // hottest-path cost for every frame any slot was still mid-transition.
-    final List<ui.Rect?> activeBounds = List<ui.Rect?>.filled(
-      shapeSlots.length,
-      null,
-    );
+    // Copied rather than mutated in place: `settledCluster` may be
+    // `_settledClusterCache` itself, and adding this frame's active slots
+    // directly into it would corrupt it for every future frame that reuses
+    // the same settled mask. See [_ClusterUnion.copy] for why the copy
+    // itself is cheap.
+    final _ClusterUnion union = settledCluster?.copy() ?? _ClusterUnion();
     for (int i = 0; i < shapeSlots.length; i++) {
       if (state[i] != 0) continue;
-      final ui.Path local = shapeSlots[i].localPathAt(
-        effectiveTs[i],
-        _pulseScale(effectiveTs[i]),
+      union.add(
+        shapeSlots[i].localPathAt(effectiveTs[i], _pulseScale(effectiveTs[i])),
       );
-      activeBounds[i] = local.getBounds();
-      combined = _mergeDisjoint(combined, placedBounds, local);
     }
-    return (
-      path: combined,
-      slotBounds: <ui.Rect>[
-        for (int i = 0; i < shapeSlots.length; i++)
-          activeBounds[i] ??
-              shapeSlots[i]
-                  .localPathAt(effectiveTs[i], _pulseScale(effectiveTs[i]))
-                  .getBounds(),
-      ],
-    );
+    return union;
   }
 
   static bool _intListEquals(List<int> a, List<int> b) {
@@ -837,77 +792,6 @@ class TextMorph {
     return true;
   }
 
-  /// Merges [piece] into [existing] (`null` meaning "nothing placed yet"),
-  /// appending [piece]'s bounds to [placedBounds] as a side effect so the
-  /// caller's next call sees it too. Returns the new accumulated path —
-  /// always reassign the result, since [existing] itself is never mutated
-  /// unless it was already a private copy this same accumulation produced
-  /// (see below).
-  ///
-  /// Uses a real `Path.combine(union, ...)` only when [piece]'s bounds
-  /// overlap something already placed; otherwise a cheap `Path.addPath`.
-  /// Mirrors `PathMorph._solidsMinusHoles`'s identical optimization and
-  /// identical reason: an unconditional boolean union per piece costs more
-  /// as the accumulated path grows (Skia's path-op cost scales with operand
-  /// complexity), turning what should be an O(n) composite into
-  /// O(n²)-or-worse for ordinary, non-overlapping text — measured before
-  /// this existed: a 500-glyph transition took ~19s for one `pathAt` call,
-  /// 1,500 glyphs took over 7 minutes, for text the class doc already
-  /// describes as comfortably "ordinary" (`_maxAlignedGlyphSlots` is 2,000).
-  /// Ordinary glyphs in a string never overlap each other, so `addPath` is
-  /// the common path in practice; only genuinely overlapping content (e.g.
-  /// an italic font's overlapping sidebearings, or a hand-authored
-  /// `ShapeSource` with intentionally overlapping regions) pays the real
-  /// union cost, and only for the pieces that actually overlap.
-  ///
-  /// A piece with empty bounds (a fully collapsed `growing`/`shrinking`
-  /// pair's point-endpoint) is skipped entirely rather than `addPath`-ed —
-  /// unlike the old unconditional `Path.combine(union, ...)`, which
-  /// incidentally normalized a zero-area subpath out of the result, a raw
-  /// `addPath` would leave its stray coordinate sitting in the composited
-  /// path, silently widening `getBounds()`.
-  ///
-  /// The result's `fillType` is forced to `evenOdd` for the same reason
-  /// `_solidsMinusHoles` forces it there: [piece] may itself already be a
-  /// solid-minus-hole composite from an inner `PathMorph.pathAt()` call,
-  /// and per `_positionedGlyphPath`'s doc, `addPath` only keeps such a
-  /// piece's hole correctly cut if the *destination* path it's spliced into
-  /// shares the fill resolution that produced it — `addPath` doesn't carry
-  /// a source path's own `fillType` over, so whichever `fillType` the
-  /// accumulator itself has is what governs every appended piece, cut or
-  /// not. A plain, hole-free piece (e.g. "l"'s stem) renders identically
-  /// under `evenOdd` or `nonzero`, so forcing it doesn't cost those pieces
-  /// anything.
-  static ui.Path? _mergeDisjoint(
-    ui.Path? existing,
-    List<ui.Rect> placedBounds,
-    ui.Path piece,
-  ) {
-    final ui.Rect pieceBounds = piece.getBounds();
-    if (pieceBounds.isEmpty) return existing;
-    final ui.Path result;
-    if (existing == null) {
-      result = ui.Path()
-        ..fillType = ui.PathFillType.evenOdd
-        ..addPath(piece, ui.Offset.zero);
-    } else if (placedBounds.any(
-      (ui.Rect placed) => placed.overlaps(pieceBounds),
-    )) {
-      // `Path.combine` doesn't carry either input's `fillType` over to its
-      // result — reassert `evenOdd` here too, or a later non-overlapping
-      // piece spliced in below via `addPath` (which governs itself by
-      // whatever `fillType` `existing` already has) could have its own
-      // holes silently filled in.
-      result = ui.Path.combine(ui.PathOperation.union, existing, piece)
-        ..fillType = ui.PathFillType.evenOdd;
-    } else {
-      existing.addPath(piece, ui.Offset.zero);
-      result = existing;
-    }
-    placedBounds.add(pieceBounds);
-    return result;
-  }
-
   /// Returns the interpolated frame at `t`, separating shape-morph geometry
   /// from cross-fade glyphs so both can be rendered correctly.
   MorphFrame frameAt(double t) {
@@ -916,7 +800,7 @@ class TextMorph {
     // non-finite `t` needs pinning here too, not just for slot geometry.
     final double safeT = windowedT(t, 0.0, 1.0);
     final double centerOffset = _lerp(-_fromWidth / 2, -_toWidth / 2, safeT);
-    final ui.Path? local = _localShapeUnionAt(t).path;
+    final ui.Path? local = _localShapeUnionAt(t).build();
     final ui.Path shapePath = local == null
         ? ui.Path()
         : (centerOffset == 0.0
@@ -1427,6 +1311,154 @@ class TextMorph {
   }
 
   static double _lerp(double a, double b, double t) => a + (b - a) * t;
+}
+
+/// Accumulates a sequence of possibly-overlapping pieces into one composited
+/// path with minimal `Path.combine` calls, mirroring
+/// `PathMorph._solidsMinusHoles`'s clustering strategy and identical
+/// reasoning (see there): pieces are grouped into mutually disjoint clusters
+/// — each cluster a real `Path.combine(union, ...)` of every piece touching
+/// it transitively — and joining separate clusters is then a cheap
+/// `Path.addPath` per cluster, safe because disjoint pieces have no winding
+/// ambiguity for `addPath` to get wrong.
+///
+/// A new piece is only ever unioned against the specific cluster(s) it
+/// actually overlaps, never against one ever-growing accumulator over
+/// everything added so far — that distinction is the whole reason this
+/// exists rather than a single running `Path` merged one piece at a time. A
+/// single running accumulator makes each individual union's cost scale with
+/// *everything already placed*, not just the piece actually being merged,
+/// turning what should be an O(n) composite into O(n²)-or-worse for
+/// ordinary, non-overlapping text — measured before this existed (`byIndex`
+/// alignment, non-zero `stagger`, one `pathAt` call per frame): 160 glyphs
+/// cost 128ms, 320 cost 855ms (6.7×), 640 cost 6,305ms (7.4×); `stagger: 0`
+/// (which never has more than one active piece at a time) stayed linear
+/// throughout (6ms → 8ms → 16ms) over the same glyph counts. Scoping merges
+/// to clusters instead brings the same 160/320/640-glyph case down to
+/// 91ms/140ms/283ms — linear, like the `stagger: 0` case always was.
+/// Ordinary glyphs in a string never overlap each other, so `addPath` is
+/// the common path in practice; only genuinely overlapping content (e.g.
+/// an italic font's overlapping sidebearings, or a hand-authored
+/// `ShapeSource` with intentionally overlapping regions) pays a real union
+/// cost, and only for the cluster it actually overlaps.
+///
+/// A piece with empty bounds (a fully collapsed `growing`/`shrinking`
+/// pair's point-endpoint) is skipped entirely rather than `addPath`-ed — a
+/// raw `addPath` of one would leave its stray coordinate sitting in the
+/// composited path, silently widening `getBounds()`.
+///
+/// Every cluster's `fillType` is forced to `evenOdd` for the same reason
+/// `_solidsMinusHoles` forces it there: a piece may itself already be a
+/// solid-minus-hole composite from an inner `PathMorph.pathAt()` call, and
+/// per `_positionedGlyphPath`'s doc, `addPath` only keeps such a piece's
+/// hole correctly cut if the *destination* path it's spliced into shares
+/// the fill resolution that produced it — `addPath` doesn't carry a source
+/// path's own `fillType` over, so whichever `fillType` the receiving
+/// cluster already has is what governs every appended piece, cut or not. A
+/// plain, hole-free piece (e.g. "l"'s stem) renders identically under
+/// `evenOdd` or `nonzero`, so forcing it doesn't cost those pieces
+/// anything.
+class _ClusterUnion {
+  _ClusterUnion()
+    : _clusterPaths = <ui.Path>[],
+      _clusterBounds = <ui.Rect>[],
+      _clusterOwned = <bool>[];
+
+  // Every inherited cluster `Path` is shared with whatever [copy] was
+  // called on (see there) — `false` until [add] replaces one with a
+  // freshly-built `Path` of its own, `_clusterOwned` is what lets [build]
+  // tell the two cases apart.
+  _ClusterUnion._of(List<ui.Path> paths, List<ui.Rect> bounds)
+    : _clusterPaths = List<ui.Path>.of(paths),
+      _clusterBounds = List<ui.Rect>.of(bounds),
+      _clusterOwned = List<bool>.filled(paths.length, false, growable: true);
+
+  final List<ui.Path> _clusterPaths;
+  final List<ui.Rect> _clusterBounds;
+  final List<bool> _clusterOwned;
+
+  /// A shallow copy: the backing lists get independent copies so later
+  /// [add] calls on the copy don't affect the original, but the cluster
+  /// `Path` instances themselves are shared unmutated — [add] only ever
+  /// replaces a list entry with a freshly-built `Path` (via `addPath` on a
+  /// brand-new wrapper, or `Path.combine`'s own fresh result), never
+  /// mutates a previously-placed cluster `Path` in place, so sharing them
+  /// across copies is safe. Every entry starts `false` in `_clusterOwned`
+  /// on the copy regardless of its status on the original — see [build].
+  _ClusterUnion copy() => _ClusterUnion._of(_clusterPaths, _clusterBounds);
+
+  /// Merges [piece] into whichever cluster(s) it overlaps, or starts a new
+  /// cluster of its own if it overlaps none.
+  void add(ui.Path piece) {
+    final ui.Rect pieceBounds = piece.getBounds();
+    if (pieceBounds.isEmpty) return;
+    final List<int> overlapping = <int>[
+      for (int i = 0; i < _clusterBounds.length; i++)
+        if (_clusterBounds[i].overlaps(pieceBounds)) i,
+    ];
+    if (overlapping.isEmpty) {
+      _clusterPaths.add(
+        ui.Path()
+          ..fillType = ui.PathFillType.evenOdd
+          ..addPath(piece, ui.Offset.zero),
+      );
+      _clusterBounds.add(pieceBounds);
+      _clusterOwned.add(true);
+      return;
+    }
+    final int target = overlapping.first;
+    ui.Path merged = ui.Path.combine(
+      ui.PathOperation.union,
+      _clusterPaths[target],
+      piece,
+    )..fillType = ui.PathFillType.evenOdd;
+    ui.Rect mergedBounds = _clusterBounds[target].expandToInclude(pieceBounds);
+    // This piece bridges more than one previously-separate cluster (e.g.
+    // three glyphs all touching each other) — fold every other overlapping
+    // cluster into the same merge, back to front so removing one doesn't
+    // shift the index of the next.
+    for (int j = overlapping.length - 1; j >= 1; j--) {
+      final int i = overlapping[j];
+      merged = ui.Path.combine(ui.PathOperation.union, merged, _clusterPaths[i])
+        ..fillType = ui.PathFillType.evenOdd;
+      mergedBounds = mergedBounds.expandToInclude(_clusterBounds[i]);
+      _clusterPaths.removeAt(i);
+      _clusterBounds.removeAt(i);
+      _clusterOwned.removeAt(i);
+    }
+    _clusterPaths[target] = merged;
+    _clusterBounds[target] = mergedBounds;
+    // `merged` is always a fresh `Path.combine`/wrapper result private to
+    // this instance, regardless of whether `target`'s previous entry was
+    // owned or inherited via [copy] — see [build].
+    _clusterOwned[target] = true;
+  }
+
+  /// Joins every disjoint cluster into one path — a cheap `addPath` per
+  /// cluster, safe because clusters never overlap each other by
+  /// construction. Returns `null` if nothing was ever added.
+  ///
+  /// When exactly one cluster exists *and* [add] built it fresh for this
+  /// instance (`_clusterOwned[0]`), it's returned directly rather than
+  /// wrapped in yet another `addPath` copy — safe only because nothing
+  /// else can hold a reference to a `Path` this instance itself built (see
+  /// [add]). A cluster inherited via [copy] is never marked owned, even if
+  /// it's the sole survivor here, since the source `_ClusterUnion` (e.g. a
+  /// `TextMorph`'s settled-cluster cache, reused across many future frames)
+  /// may still be holding the exact same `Path` instance — returning that
+  /// one directly would let a caller mutating the result (this is a public
+  /// entry point via `pathAt`/`frameAt`) silently corrupt the cache.
+  ui.Path? build() {
+    if (_clusterPaths.isEmpty) return null;
+    if (_clusterPaths.length == 1 && _clusterOwned[0]) {
+      return _clusterPaths.single;
+    }
+    final ui.Path result = ui.Path()..fillType = ui.PathFillType.evenOdd;
+    for (final ui.Path cluster in _clusterPaths) {
+      result.addPath(cluster, ui.Offset.zero);
+    }
+    return result;
+  }
 }
 
 /// One glyph-pairing decision produced by alignment: a real correspondence

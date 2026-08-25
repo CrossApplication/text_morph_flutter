@@ -1352,12 +1352,12 @@ void main() {
     test('pathAt with shape-mode and cross-fade slots interleaved stays '
         'fast instead of reintroducing O(n²)-or-worse Path.combine(union) '
         'compositing cost per cross-fade glyph (regression: pathAt used to '
-        'seed _mergeDisjoint\'s placedBounds with one aggregate bounding '
-        'box of the whole shape-mode union instead of each shape-mode '
-        'slot\'s own bounds, so any cross-fade glyph merely falling inside '
-        'that one aggregate\'s x/y span — true of basically every '
-        'cross-fade glyph in ordinary left-to-right text — paid a real '
-        'union instead of a cheap addPath)', () {
+        'seed its cluster union with one aggregate bounding box of the '
+        'whole shape-mode union instead of each shape-mode slot\'s own '
+        'bounds, so any cross-fade glyph merely falling inside that one '
+        'aggregate\'s x/y span — true of basically every cross-fade glyph '
+        'in ordinary left-to-right text — paid a real union instead of a '
+        'cheap addPath)', () {
       // Every even position keeps the same character (dissimilarity 0,
       // shape-morphed); every odd position changes to a different letter
       // (dissimilarity > 0, cross-faded under this low
@@ -1384,6 +1384,29 @@ void main() {
         expect(morph.pathAt(t).getBounds().isEmpty, isFalse);
       }
     }, timeout: const Timeout(Duration(seconds: 15)));
+
+    test('pathAt with many glyphs under a non-zero stagger stays fast '
+        'instead of reintroducing O(n²)-or-worse Path.combine(union) '
+        'compositing cost per slot (regression: TextMorph used to union '
+        'every overlap-tested slot into one ever-growing accumulator path, '
+        'so a slot\'s union cost scaled with every slot already placed '
+        'rather than just the cluster it actually overlapped — measured '
+        'before this existed, byIndex/stagger 0.8: a single mid-transition '
+        'pathAt call took 6.3s for 640 glyphs)', () {
+      final String from = 'a' * 640;
+      final String to = 'b' * 640;
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: from,
+        to: to,
+        fontSize: 32,
+        stagger: 0.8,
+        options: const MorphOptions(alignment: GlyphAlignment.byIndex),
+      );
+      for (final double t in <double>[0.25, 0.5, 0.75]) {
+        expect(morph.pathAt(t).getBounds().isEmpty, isFalse);
+      }
+    }, timeout: const Timeout(Duration(seconds: 10)));
 
     group('currentGlyphsAt', () {
       ui.Rect boundsOfGlyphs(List<GlyphPathResult> glyphs) {
