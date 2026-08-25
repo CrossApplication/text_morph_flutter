@@ -1,0 +1,35 @@
+# Dart / Pub
+.dart_tool/
+.packages
+build/
+pubspec.lock
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Generated dart doc output (not committed)
+doc/api/
+
+# macOS
+.DS_Store
+
+coverage/
+
+# Project-specific
+CLAUDE.md
+.claude/
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.p12
+*.jks
+*.keystore
+service-account*.json
+google-services.json
+GoogleService-Info.plist
+local.properties
+*.mobileprovision
