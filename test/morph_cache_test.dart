@@ -35,6 +35,28 @@ void main() {
       expect(cache.size, 2);
     });
 
+    test('defaults to a maxSize of 64', () {
+      final MorphCache cache = MorphCache();
+      // key0 is inserted first and never touched again, so it stays the
+      // least-recently-used entry once key64 forces an eviction below.
+      final PathMorph key0 = cache.getOrBuild('key0', _morph);
+      for (int i = 1; i < 64; i++) {
+        cache.getOrBuild('key$i', _morph);
+      }
+      expect(cache.size, 64, reason: 'no eviction yet at exactly maxSize');
+
+      cache.getOrBuild('key64', _morph);
+
+      expect(cache.size, 64);
+      expect(
+        identical(cache.getOrBuild('key0', _morph), key0),
+        isFalse,
+        reason:
+            'key0 was least-recently-used and should have been evicted '
+            'to make room for key64',
+      );
+    });
+
     test('evicts the least-recently-used entry once maxSize is exceeded', () {
       final MorphCache cache = MorphCache(maxSize: 2);
       final PathMorph a = cache.getOrBuild('a', _morph);

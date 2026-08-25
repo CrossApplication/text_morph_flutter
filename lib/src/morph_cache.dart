@@ -35,19 +35,38 @@ class MorphCache {
   /// Creates a [MorphCache] holding up to [maxSize] built [PathMorph]s,
   /// evicting the least-recently-used entry once full.
   ///
-  /// Size this to roughly the number of distinct glyph-pair transitions your
-  /// content actually replays — e.g. `10` (or a little more, for pop-in/out
-  /// against blank) comfortably covers every digit-to-digit transition in a
-  /// base-10 ticker; a search-suggestion list benefits from sizing to its
-  /// candidate count instead. Sized too small, entries evict before they get
-  /// reused and the cache pays bookkeeping cost for no benefit. Sized too
-  /// large, note that entries vary widely in weight rather than being
-  /// uniformly cheap: a `GlyphAlignment.wholePath` entry for a long string
-  /// holds a whole flattened source's worth of contour pairs plus their
-  /// built `Path`s/bounds, easily tens of MB for content near
-  /// `TextSource`'s 4096-character ceiling — so a generous `maxSize` scales
-  /// worst-case memory with entry count, not just bookkeeping cost. Size to
-  /// what your content actually replays, not larger "to be safe".
+  /// Size this to roughly the number of distinct entries your content
+  /// actually replays — but how many that is depends heavily on
+  /// [MorphOptions.alignment], since the two alignment families cache at
+  /// completely different granularity:
+  ///
+  /// - `byIndex`/`diff` (the per-glyph alignments) cache one entry per
+  ///   distinct *glyph pair*, not per string-to-string transition — so the
+  ///   entry count scales with roughly `(distinct characters involved) ×
+  ///   (distinct transition patterns)`, not with how many strings you morph
+  ///   between. A 4-candidate search-suggestion list can easily need 40+
+  ///   entries just from the candidates' own character variety, even though
+  ///   there are only 4 candidates; sizing `maxSize` to "10 (or a little
+  ///   more)" comfortably covers every digit-to-digit transition in a
+  ///   base-10 ticker specifically, but doesn't generalize to longer or more
+  ///   varied content — measure your own content's actual entry count
+  ///   (e.g. via [size] after a warm-up pass) rather than estimating from
+  ///   candidate count.
+  /// - `wholePath` caches one entry per distinct (`from`, `to`) pair as a
+  ///   whole — so its entry count matches candidate/transition count
+  ///   directly, but each entry holds a whole flattened source's worth of
+  ///   contour pairs plus their built `Path`s/bounds, easily tens of MB for
+  ///   content near `TextSource`'s 4096-character ceiling. Lowering
+  ///   `maxSize` caps how many of these you hold at once, but does nothing
+  ///   about any single entry's weight — a `maxSize` sized for this case
+  ///   needs to be small in absolute terms regardless, since even a handful
+  ///   of entries can add up to a large amount of memory.
+  ///
+  /// Sized too small, entries evict before they get reused and the cache
+  /// pays bookkeeping cost for no benefit. Sized too large for a `wholePath`
+  /// workload specifically, a generous `maxSize` scales worst-case memory
+  /// directly with entry count. Size to what your content actually
+  /// replays, not larger "to be safe".
   ///
   /// Throws [ArgumentError] if [maxSize] is 0 or less.
   MorphCache({int maxSize = 64})

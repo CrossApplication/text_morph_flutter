@@ -111,7 +111,12 @@ Initial release.
   `MorphOptions` — aimed at high-churn content like a dashboard numeric
   ticker or a search-suggestion list. Pass one to `Morph.cache` or
   `TextMorph.between`'s `cache` parameter; the default (`null`) never
-  caches.
+  caches. `MorphCache`'s own `maxSize` doc now spells out how entry count
+  actually scales for each `MorphOptions.alignment` family — per-glyph
+  alignments (`byIndex`/`diff`) cache by glyph pair, so entry count
+  scales with character variety rather than candidate count, while
+  `wholePath` caches one (much heavier) entry per whole transition
+  instead.
 - Settled-endpoint caching at two layers, so only geometry still actively
   transitioning is recomputed each frame: `TextMorph` caches a glyph
   slot's positioned outline (plus the union of every currently-settled
