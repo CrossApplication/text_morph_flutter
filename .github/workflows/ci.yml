@@ -39,6 +39,15 @@ jobs:
       - name: Run static analysis
         run: flutter analyze --fatal-infos
 
+      # example/ has its own pubspec/analysis_options (flutter_lints-based,
+      # deliberately looser than the library's own ruleset) and is excluded
+      # from the root analyze above — this is the only thing that actually
+      # gates it, so a broken example wouldn't otherwise fail CI even though
+      # .pubignore ships it to pub.dev's Example tab.
+      - name: Analyze example
+        working-directory: example
+        run: flutter analyze
+
   test:
     name: Test (Flutter ${{ matrix.channel || matrix.flutter-version }})
     runs-on: ubuntu-latest
@@ -86,6 +95,13 @@ jobs:
       # ceiling, burning the whole budget instead of failing fast.
       - name: Run tests with coverage
         run: flutter test --coverage --timeout=60s
+
+      # `flutter test` above doesn't recurse into example/test/ (it's its
+      # own pubspec/package) — without this, example's 14 tests never run
+      # in CI even though they exist.
+      - name: Test example
+        working-directory: example
+        run: flutter test
 
       - name: Delete old coverage comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
