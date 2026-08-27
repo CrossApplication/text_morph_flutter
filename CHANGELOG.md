@@ -111,12 +111,38 @@ Initial release.
   `MorphOptions` — aimed at high-churn content like a dashboard numeric
   ticker or a search-suggestion list. Pass one to `Morph.cache` or
   `TextMorph.between`'s `cache` parameter; the default (`null`) never
-  caches. `MorphCache`'s own `maxSize` doc now spells out how entry count
-  actually scales for each `MorphOptions.alignment` family — per-glyph
-  alignments (`byIndex`/`diff`) cache by glyph pair, so entry count
-  scales with character variety rather than candidate count, while
-  `wholePath` caches one (much heavier) entry per whole transition
-  instead.
+  caches. Internally split into two independently-sized pools — one for
+  per-glyph entries (`maxSize`, default `64`), one for whole-transition
+  ("wholePath") entries (`maxWholePathSize`, default `8`) — since the two
+  hold entries of very different weight (per-glyph entries scale with
+  character variety rather than candidate count, while wholePath entries
+  are far heavier per transition); filling one pool no longer evicts
+  entries from the other. The wholePath pool isn't limited to an explicit
+  `GlyphAlignment.wholePath`: any transition `TextMorph` can't align by
+  glyph (e.g. a `ShapeSource` on either side) or silently downgrades for
+  being too long also lands there. `MorphCache.perGlyphSize`/`wholePathSize`
+  report each pool's count on its own, since the existing `size` (now a
+  combined total) can no longer answer "is my per-glyph pool sized
+  correctly" once a cache holds both kinds of entry. The wholePath pool
+  additionally bounds its combined estimated weight, not only its entry
+  count: `maxWholePathBytes` (default `256 * 1024 * 1024`, calibrated
+  against measured process memory growth for real wholePath content —
+  see `estimateWholePathBytes`'s doc) evicts least-recently-used entries
+  once a rough, deliberately approximate per-entry weight estimate —
+  scaled from the transition's total input contour command count, since
+  the built `PathMorph`'s actual `ui.Path`s are opaque, natively-backed
+  Skia objects with no queryable size — sums past the limit, independent
+  of `maxWholePathSize`. This directly addresses the risk
+  `maxWholePathSize` alone couldn't: a handful of unusually heavy
+  wholePath entries (e.g. long strings, or detailed `ShapeSource`s) no
+  longer accumulate unbounded memory just because they're still under the
+  entry-count cap. `MorphCache.wholePathBytes` reports the pool's current
+  combined weight. `MorphCache`'s single `getOrBuild` (`@internal`) is now
+  two separate methods, `getOrBuildPerGlyph`/`getOrBuildWholePath` — the
+  latter takes `weightBytes` as a required positional parameter rather
+  than an optional/defaulted one, so a future wholePath call site can't
+  silently forget it and admit a zero-weight entry that evades
+  `maxWholePathBytes` entirely.
 - Settled-endpoint caching at two layers, so only geometry still actively
   transitioning is recomputed each frame: `TextMorph` caches a glyph
   slot's positioned outline (plus the union of every currently-settled

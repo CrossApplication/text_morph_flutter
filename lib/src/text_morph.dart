@@ -511,18 +511,22 @@ class TextMorph {
         : options.selfWobbleSeed;
     final PathMorph morph = cache == null
         ? buildMorph()
-        : cache.getOrBuild((
-            from,
-            to,
-            fromFontSize,
-            toFontSize,
-            textAlign,
-            options.holeAreaRatioThreshold,
-            options.contourTimingOffset,
-            options.useAreaCorrectedPop,
-            options.selfWobbleDetour,
-            cacheWobbleSeed,
-          ), buildMorph);
+        : cache.getOrBuildWholePath(
+            (
+              from,
+              to,
+              fromFontSize,
+              toFontSize,
+              textAlign,
+              options.holeAreaRatioThreshold,
+              options.contourTimingOffset,
+              options.useAreaCorrectedPop,
+              options.selfWobbleDetour,
+              cacheWobbleSeed,
+            ),
+            () => estimateWholePathBytes(wholeFrom.contours, wholeTo.contours),
+            buildMorph,
+          );
     final bool crossFade = _resolveCrossFade(style, morph, options);
     return <_Slot>[
       crossFade
@@ -1070,7 +1074,7 @@ class TextMorph {
         cacheWobbleSeed,
         perGlyphVertexCap,
       );
-      return cache.getOrBuild(key, build);
+      return cache.getOrBuildPerGlyph(key, build);
     }
 
     switch (op) {
