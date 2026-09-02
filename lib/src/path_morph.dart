@@ -1131,8 +1131,23 @@ class PathMorph {
         ? holeAreaRatioThreshold.clamp(0.0, 1.0)
         : 0.02;
     final int n = contours.length;
+    // `_sanitizedArea` here for the same reason `_matchByProximity` already
+    // applies it to its own area inputs: a hand-authored `Contour` (e.g.
+    // `ShapeSource`'s primary constructor) can carry a `signedArea` that
+    // doesn't match its actual commands, and unlike a non-finite
+    // *coordinate*, `_boundedContour` doesn't sanitize a merely-corrupted
+    // `signedArea` field on an otherwise well-formed contour — so a `NaN`
+    // reaching here is possible, not just theoretical. Left unsanitized, a
+    // `NaN` area failed both sides of `areas[j] <= areas[i]` (any
+    // comparison with `NaN` is `false`), so it was never skipped as "too
+    // small to be a parent" — and, sorted first by `_sortedByArea` (`NaN`
+    // compares as the largest value), it was typically the *first* geometric
+    // candidate `nearestParentArea` latched onto below; once latched, no
+    // later, real, smaller candidate could ever replace it (`anything <
+    // NaN` is also `false`), permanently blocking a legitimate hole's real
+    // parent from ever being found.
     final List<double> areas = <double>[
-      for (final Contour c in contours) c.signedArea.abs(),
+      for (final Contour c in contours) _sanitizedArea(c.signedArea.abs()),
     ];
     final List<List<ui.Offset>> polygons = <List<ui.Offset>>[
       for (final Contour c in contours)
@@ -1157,10 +1172,21 @@ class PathMorph {
           nearestParentArea = areas[j];
         }
       }
+      // `nearestParentArea` (when non-null) is never exactly `0` here: it's
+      // only ever assigned from `areas[j]` after `areas[j] > areas[i]`
+      // survives the loop's own `areas[j] <= areas[i]` guard above, and
+      // every `areas[]` entry — thanks to `_sanitizedArea` — is guaranteed
+      // finite and non-negative, so nothing can be "greater than" `0`
+      // except a positive number. That guarantee is what makes a plain
+      // `areas[i] / nearestParentArea >= clampedThreshold` safe on its own:
+      // dividing any non-negative `areas[i]` by a strictly positive
+      // `nearestParentArea` never produces `NaN` (0 / positive is `0`,
+      // positive / positive is finite) the way an *unsanitized* `NaN`
+      // `areas[i]` divided by a corrupted-to-`0` `nearestParentArea` used
+      // to.
       isHole[i] =
           nearestParentArea != null &&
-          (nearestParentArea == 0 ||
-              areas[i] / nearestParentArea >= clampedThreshold);
+          areas[i] / nearestParentArea >= clampedThreshold;
     }
     return isHole;
   }
@@ -1648,11 +1674,23 @@ class PathMorph {
     return (mid, alignedB);
   }
 
+  /// Sanitized via `_sanitizedArea` for the same reason `_classifyHoles`'
+  /// own `areas` is: an unsanitized `NaN` `signedArea` (a corrupted
+  /// metadata field on an otherwise well-formed contour — see
+  /// `_boundedContour`'s doc) sorts as the *largest* value under
+  /// `compareTo` (per `num.compareTo`'s total ordering, `NaN` is greater
+  /// than every other double, including `Infinity`), so an unsanitized
+  /// corrupted contour would jump the queue ahead of every real, larger
+  /// contour — and, when a role group exceeds `_maxMatchedPairsPerGroup`,
+  /// could occupy a slot a real contour needed to stay in the
+  /// properly-matched (rather than cheaper grow/shrink-from-centroid)
+  /// portion of an oversized pool.
   static List<Contour> _sortedByArea(List<Contour> contours) {
     final List<Contour> sorted = List<Contour>.of(contours);
     sorted.sort(
-      (Contour a, Contour b) =>
-          b.signedArea.abs().compareTo(a.signedArea.abs()),
+      (Contour a, Contour b) => _sanitizedArea(
+        b.signedArea.abs(),
+      ).compareTo(_sanitizedArea(a.signedArea.abs())),
     );
     return sorted;
   }

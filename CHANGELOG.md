@@ -6,6 +6,50 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- `ShapeSource.fromPath`'s sampling no longer wastes a vertex sampling a
+  closed sub-path's own start point a second time at the end (the two
+  coincide on a closed loop, and a synthetic closing edge already
+  reconnects them) — an open sub-path's real, distinct endpoint is still
+  sampled as before, and a very short closed sub-path (under one
+  `sampleSpacing` interval) still keeps at least two samples instead of
+  being silently dropped entirely.
+- `PathMorph._classifyHoles`'s hole-vs-solid classification (and
+  `_sortedByArea`'s ordering, which it and `_matchByProximity` both rely
+  on) no longer lets a contour with corrupted (`NaN`) `signedArea`
+  metadata — possible on a hand-authored `ShapeSource` contour, since
+  `_boundedContour` only sanitizes non-finite *coordinates*, not a
+  merely-corrupted area field — permanently block a real, legitimate hole
+  from ever finding its actual parent contour, or jump ahead of a real,
+  larger contour when a role group is large enough to be truncated. Both
+  now apply the same `_sanitizedArea` `_matchByProximity` already used for
+  its own area inputs.
+
+### Docs
+
+- `MorphOptions.idlePulseAmount`'s doc now notes that a `NaN` value, while
+  safe to construct and to render (it degrades to no pulse), makes the
+  whole `MorphOptions` instance permanently unequal to itself under `==`
+  (per IEEE 754, `double.nan == double.nan` is `false`), which defeats
+  `Morph`'s rebuild-skipping value-equality check and forces a full morph
+  pipeline rebuild on every unrelated parent rebuild — including, while a
+  transition is already animating, restarting it from `t = 0` on every
+  such rebuild. This isn't unique to `idlePulseAmount`: every other
+  numeric `MorphOptions` field relies on an `assert`-only range check,
+  compiled out of release builds, so the same effect can reach any of them
+  too — noted on `operator ==` itself now, not just `idlePulseAmount`.
+
+### Cleanup
+
+- `PathMorph._classifyHoles`'s `nearestParentArea == 0` branch is now
+  genuinely unreachable (see Fixed above: with areas sanitized, nothing
+  can be "strictly bigger than" `0` except a real positive area, so
+  `nearestParentArea` itself can never become exactly `0`) and has been
+  removed. An earlier attempt to remove this same branch, before areas
+  were sanitized, was reverted after review found `areas[i]` could still
+  reach here as an unsanitized `NaN` — see #13.
+
 ### Performance
 
 - `TextMorph`'s per-frame slot compositing now combines each cluster's

@@ -109,8 +109,22 @@ List<Contour> contoursFromPath(ui.Path path, {double sampleSpacing = 2.0}) {
     final int steps = rawSteps.isFinite
         ? math.min(_maxStepsPerSubPath, math.max(1, rawSteps.ceil()))
         : _maxStepsPerSubPath;
+    // A closed sub-path's distance-`length` sample is the exact same point
+    // as its distance-`0` one (the loop's start), so sampling it here would
+    // only add a redundant vertex the synthetic closing edge below already
+    // connects back to — unlike an *open* sub-path's distance-`length`
+    // sample, its real, distinct endpoint, which stays worth keeping.
+    // `math.max(2, steps)` rather than plain `steps`: a very short closed
+    // sub-path (`length` under `sampleSpacing`) can have `steps == 1`, and
+    // dropping the "redundant" sample there would leave only the single
+    // distance-`0` point — below the `commands.length < 2` check just
+    // below, silently discarding the entire sub-path instead of keeping it
+    // as the degenerate (but present) point-like contour it was before this
+    // dedup existed. The duplicate this reintroduces for that one edge case
+    // is the lesser cost.
+    final int sampleCount = metric.isClosed ? math.max(2, steps) : steps + 1;
     final List<PathCommand> commands = <PathCommand>[];
-    for (int i = 0; i <= steps; i++) {
+    for (int i = 0; i < sampleCount; i++) {
       final double distance = math.min(i * length / steps, length);
       final ui.Tangent? tangent = metric.getTangentForOffset(distance);
       if (tangent == null) continue;

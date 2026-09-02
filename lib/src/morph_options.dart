@@ -244,7 +244,28 @@ class MorphOptions {
   /// for `t` in `[0, 1]`, so a value smaller than `-1.0` would otherwise push
   /// the scale factor negative — inverting the glyph at the animation
   /// midpoint rather than shrinking it; `TextMorph` clamps defensively at
-  /// the point it's applied instead of rejecting it here.
+  /// the point it's applied instead of rejecting it here (`_pulseScale`
+  /// falls back to `1.0` for a non-finite value, so `NaN` specifically
+  /// renders exactly as `0` would — no pulse — rather than propagating).
+  ///
+  /// A `NaN` value does have one easy-to-miss cost, though: per IEEE 754,
+  /// `double.nan == double.nan` is `false`, so a `MorphOptions` with a
+  /// `NaN` `idlePulseAmount` is never `==` to another instance with the
+  /// same `NaN` `idlePulseAmount` — including itself. [Morph] relies on
+  /// `MorphOptions`'s value equality (see the class doc) to tell an
+  /// unrelated parent rebuild's freshly-built options apart from one that
+  /// actually changed; with a `NaN` `idlePulseAmount`, that check always
+  /// reports a change. While at rest this only costs performance (a full
+  /// morph-pipeline rebuild every time, reproducing an identical result);
+  /// while a transition is already animating, it's worse than that —
+  /// `Morph` treats the spurious "change" as a live interruption
+  /// (`_MorphState._rebuildFor`'s `interrupting` check) and restarts the
+  /// animation from `t = 0` on every such rebuild, so a `NaN`
+  /// `idlePulseAmount` combined with frequent unrelated ancestor rebuilds
+  /// (e.g. driven by another animation higher in the tree) can keep a
+  /// transition from ever reaching its resting shape. This only affects a
+  /// caller that lets a `NaN` reach here (e.g. from an upstream `0/0` or a
+  /// failed parse) rather than passing a deliberate, well-formed value.
   final double idlePulseAmount;
 
   /// Warps every matched contour pair into a genuinely different, wavy
@@ -283,6 +304,16 @@ class MorphOptions {
   /// otherwise rebuild every time this widget's *parent* rebuilds for any
   /// unrelated reason) actually differs from the one it's already
   /// displaying, the same way [TextSource] does for `target`.
+  ///
+  /// This compares every numeric field with plain `==`, so the same `NaN`
+  /// caveat documented on [idlePulseAmount] — a `NaN` value making an
+  /// instance permanently unequal to itself, including to a
+  /// semantically-identical copy — isn't actually unique to that one
+  /// field. It's the only field documented for it because it's the only
+  /// one with no `assert`-based range check of its own (an `assert` is
+  /// compiled out of release builds, though, so any other numeric field
+  /// reaching here as `NaN` from a caller's own release-mode bug would
+  /// have the same effect).
   @override
   bool operator ==(Object other) {
     return other is MorphOptions &&

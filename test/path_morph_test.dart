@@ -197,6 +197,140 @@ void main() {
       );
     });
 
+    test('a contour whose signedArea metadata is corrupted to NaN, with no '
+        'other contour of a real, known-larger area to nest inside, does '
+        'not get classified as a hole (documents the safe fallback once a '
+        'corrupted area is sanitized to 0: nothing can be "strictly '
+        'bigger than" 0 except a real positive area, so a contour whose '
+        'own real size is unknown can never itself become anyone\'s '
+        '`nearestParentArea`, and without one, the corrupted contour has '
+        'no parent to be a hole of — see `_classifyHoles`\' comment on '
+        '`_sanitizedArea` for why this, not blindly trusting the '
+        'corrupted metadata, is the safe choice)', () {
+      // Same corners as a plain square, traversed in the opposite
+      // direction so winding comes out opposite a same-corners `_squareContour`.
+      final Contour innerReal = Contour(
+        commands: <PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ],
+        winding: computeWindingResult(<PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ]).winding,
+        signedArea: computeWindingResult(<PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ]).signedArea,
+      );
+      final Contour outerReal = _squareContour(0, 0, 100, 100);
+      expect(
+        innerReal.winding,
+        isNot(outerReal.winding),
+        reason:
+            'test setup: inner must wind opposite outer to be a '
+            'hole candidate at all',
+      );
+      // Corrupted metadata: signedArea NaN despite real, finite geometry —
+      // `outerReal` itself is *not* corrupted, unlike `inner` below.
+      final Contour outer = Contour(
+        commands: outerReal.commands,
+        winding: outerReal.winding,
+        signedArea: double.nan,
+      );
+      final Contour inner = Contour(
+        commands: innerReal.commands,
+        winding: innerReal.winding,
+        signedArea: double.nan,
+      );
+
+      final PathMorph morph = PathMorph(
+        from: <Contour>[outer, inner],
+        to: <Contour>[outer, inner],
+      );
+      expect(
+        morph.pathAt(0).contains(const ui.Offset(50, 50)),
+        isTrue,
+        reason:
+            'with both contours\' real sizes unknown (corrupted), neither '
+            'can be classified as the other\'s hole, so the inner square '
+            'renders as its own solid rather than a hole cut into outer',
+      );
+    });
+
+    test('an unrelated contour with corrupted (NaN) signedArea metadata '
+        'does not permanently block a real, legitimate hole from finding '
+        'its real parent (regression: unsanitized, a NaN area failed every '
+        'areas[j] <= areas[i] comparison — never skipped as "too small to '
+        'be a parent" — and sorted first (_sortedByArea treats NaN as the '
+        'largest area), so it was typically the first candidate '
+        'nearestParentArea latched onto; once latched, no later, real, '
+        'smaller candidate could ever replace it, since `anything < NaN` '
+        'is also false — permanently shadowing the real parent even '
+        'though the corrupted contour does not actually enclose anything)', () {
+      final Contour outer = _squareContour(0, 0, 100, 100);
+      final Contour innerReal = Contour(
+        commands: <PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ],
+        winding: computeWindingResult(<PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ]).winding,
+        signedArea: computeWindingResult(<PathCommand>[
+          MoveTo(40, 40),
+          LineTo(40, 60),
+          LineTo(60, 60),
+          LineTo(60, 40),
+          ClosePath(),
+        ]).signedArea,
+      );
+      expect(
+        innerReal.winding,
+        isNot(outer.winding),
+        reason:
+            'test setup: inner must wind opposite outer to be a '
+            'hole candidate at all',
+      );
+      // Same winding as `outer` (so it's a valid opposite-of-`innerReal`
+      // candidate) and geometrically contains `innerReal`'s centroid, but
+      // its own signedArea metadata is corrupted to NaN — unrelated to
+      // whether `outer` is a real, legitimate parent for `innerReal`.
+      final Contour nanCandidate = Contour(
+        commands: _squareContour(30, 30, 70, 70).commands,
+        winding: outer.winding,
+        signedArea: double.nan,
+      );
+
+      final PathMorph morph = PathMorph(
+        from: <Contour>[outer, innerReal, nanCandidate],
+        to: <Contour>[outer, innerReal, nanCandidate],
+      );
+      expect(
+        morph.pathAt(0).contains(const ui.Offset(50, 50)),
+        isFalse,
+        reason:
+            'the inner square must still render as a hole cut into '
+            'the real outer parent, not a separately-filled solid',
+      );
+    });
+
     test('a contour missing from "to" shrinks to a point by t=1', () {
       final List<Contour> from = <Contour>[
         _squareContour(0, 0, 10, 10),

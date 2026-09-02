@@ -41,6 +41,20 @@ void main() {
         isFalse,
       );
     });
+
+    test('a NaN idlePulseAmount makes an instance unequal to itself, as '
+        'documented on idlePulseAmount (regression-documenting: per IEEE '
+        '754, double.nan == double.nan is false, so Morph rebuilds the '
+        'full morph pipeline every time an options set with a NaN '
+        'idlePulseAmount is passed down, even across otherwise-identical '
+        'instances — see idlePulseAmount\'s doc for why this is accepted '
+        'rather than special-cased)', () {
+      MorphOptions build() => const MorphOptions(idlePulseAmount: double.nan);
+
+      expect(build() == build(), isFalse);
+      final MorphOptions same = build();
+      expect(same == same, isFalse);
+    });
   });
 
   group('constructor asserts', () {

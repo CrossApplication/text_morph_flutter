@@ -786,6 +786,55 @@ void main() {
       expect(boundsAfter == settledO, isFalse);
     });
 
+    testWidgets('a NaN idlePulseAmount restarts an in-progress transition '
+        'at t=0 on every unrelated rebuild, unlike an ordinary value '
+        '(regression-documenting: NaN != NaN under MorphOptions.== makes '
+        'every rebuild look like a real options change, even one that '
+        'passes the exact same NaN idlePulseAmount each time — see '
+        "idlePulseAmount's doc)", (WidgetTester tester) async {
+      const Duration duration = Duration(milliseconds: 1000);
+      const MorphOptions nanOptions = MorphOptions(idlePulseAmount: double.nan);
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'H'),
+          options: nanOptions,
+        ),
+      );
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'O'),
+          duration: duration,
+          options: nanOptions,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400)); // mid-flight
+
+      final double tBefore = currentFrame(tester).t;
+      expect(tBefore, greaterThan(0.0));
+
+      // Rebuild with a semantically-identical NaN idlePulseAmount and an
+      // otherwise-unchanged target/duration — nothing actually changed.
+      await tester.pumpWidget(
+        buildApp(
+          target: TextSource(font: font, text: 'O'),
+          duration: duration,
+          options: nanOptions,
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        currentFrame(tester).t,
+        0.0,
+        reason:
+            'a NaN idlePulseAmount makes every rebuild compare unequal '
+            'to itself, so even a no-op rebuild restarts the transition',
+      );
+    });
+
     testWidgets(
       'exposes target text as a Semantics label, since CustomPaint alone '
       'gives assistive technologies nothing to read (regression)',
