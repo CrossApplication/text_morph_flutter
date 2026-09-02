@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Performance
+
+- `TextMorph`'s per-frame slot compositing now combines each cluster's
+  overlapping pieces via a binary-carry merge (each new piece ripples
+  through like incrementing a binary counter, so no single `Path.combine`
+  call ever operates on more than two same-sized operands) instead of
+  unioning them one at a time into an ever-growing per-cluster
+  accumulator. A `stagger`-driven reflow can make a real, connected chain
+  of touching glyphs grow to a sizable fraction of the whole string, and
+  `Path.combine`'s cost scales with the receiving path's accumulated
+  complexity regardless of how tightly clustering already scopes it — so
+  that chain's own union cost used to still scale superlinearly even
+  though it was correctly scoped to just the glyphs that actually
+  overlap. 640 glyphs at `stagger: 0.8` dropped from 32.1s to 1.08s across
+  a full 61-frame transition, in line with `stagger: 0`'s 0.91s for the
+  same glyph count (see issue #5).
+
+### Erratum
+
+- The `1.0.0` entry below on `TextMorph`'s per-frame slot compositing
+  compared two measurements taken under different conditions as if they
+  were the same: "640 glyphs took 6.3s" was a *single* mid-transition
+  `pathAt` call, but "roughly 280ms for the same case" was the *total*
+  across a full 61-frame transition — not a like-for-like before/after.
+  Measured the same way on each side of that fix (`byIndex`, `stagger:
+  0.8`): a single mid-transition `pathAt` call for 640 glyphs went from
+  6.3s to 55ms; the full 61-frame transition total, which the "roughly
+  280ms" figure was meant to describe, actually still took roughly 32.1s
+  at that point — the residual issue fixed above (see #5/#7).
+
 ## [1.0.0]
 
 Initial release.

@@ -100,14 +100,14 @@ class CrossFadeGlyph {
 /// overlaps — rather than one ever-growing accumulator over every slot
 /// placed so far — keeps per-frame compositing roughly O(n) for ordinary,
 /// non-overlapping text instead of the O(n²)-or-worse an accumulator-wide
-/// union per slot costs as accumulated-path complexity grows: measured
-/// under a non-zero `stagger` (`byIndex`, one `pathAt` call per frame), 160
-/// glyphs cost 128ms with an accumulator-wide union versus 91ms scoped to
-/// clusters, 320 cost 855ms versus 140ms, and 640 cost 6,305ms versus
-/// 283ms — well before `_maxAlignedGlyphSlots` (2,000) or
-/// `_maxDiffAlignmentGlyphs` (400), the thresholds meant to bound
-/// *unbounded* input, would even engage. This is on top of each shape-mode
-/// slot's own [PathMorph.pathAt] cost — see there.
+/// union per slot costs as accumulated-path complexity grows, well before
+/// `_maxAlignedGlyphSlots` (2,000) or `_maxDiffAlignmentGlyphs` (400), the
+/// thresholds meant to bound *unbounded* input, would even engage — see
+/// [_ClusterUnion]'s own class doc for the measured before/after numbers,
+/// including the residual cost a large *real* cluster of touching glyphs
+/// can still cost under a non-zero `stagger` and how that's bounded. This
+/// is on top of each shape-mode slot's own [PathMorph.pathAt] cost — see
+/// there.
 /// For a per-glyph-aligned morph (`byIndex`/`diff`) this scales with the
 /// number of glyphs on screen; for `GlyphAlignment.wholePath` it collapses
 /// to a single slot (no per-frame compositing at all), at the cost of
@@ -1348,6 +1348,31 @@ class TextMorph {
 /// `ShapeSource` with intentionally overlapping regions) pays a real union
 /// cost, and only for the cluster it actually overlaps.
 ///
+/// Scoping to clusters isn't the whole story, though: a `stagger`-driven
+/// reflow (glyphs sliding at different rates because `from`/`to` differ in
+/// per-glyph advance width) can make a real, connected chain of touching
+/// glyphs — not a bounds false-positive; confirmed by instrumentation
+/// finding zero cases of a piece merging into a cluster it didn't actually
+/// touch — grow to a sizable fraction of the whole string (measured: ~25%
+/// of glyphs at the worst frame, both at 160 and at 320 glyphs). A cluster
+/// that big reintroduces the same single-accumulator cost *inside itself*
+/// if its pieces are still combined one at a time (`Path.combine`'s cost
+/// scales with the receiving path's accumulated complexity regardless of
+/// how tightly the cluster is scoped) — measured: combining a new piece
+/// into an already-~75-piece cluster cost ~19ms on average versus ~150μs
+/// into an empty one. Each cluster's pieces are therefore combined via a
+/// binary-carry merge instead — `_ClusterSlots` below — the same trick
+/// binomial heaps/banker's queues use to keep incremental merging cheap:
+/// slot `i` holds either nothing or a `Path` combining exactly 2^i pieces,
+/// and adding one piece ripples through slots exactly like incrementing a
+/// binary counter (see [_ClusterSlots.merge]), so combining a cluster of `k`
+/// pieces costs O(k log k) total instead of O(k²). Measured with this in
+/// place (same `byIndex`/non-zero-`stagger` scenario, 61-frame full
+/// transition rather than a single frame): 640 glyphs at `stagger: 0.8`
+/// dropped from 32.1s to 1.08s, in line with `stagger: 0`'s 0.91s for the
+/// same glyph count over the same 61 frames — see issue #5 for the full
+/// before/after table.
+///
 /// A piece with empty bounds (a fully collapsed `growing`/`shrinking`
 /// pair's point-endpoint) is skipped entirely rather than `addPath`-ed — a
 /// raw `addPath` of one would leave its stray coordinate sitting in the
@@ -1366,32 +1391,32 @@ class TextMorph {
 /// anything.
 class _ClusterUnion {
   _ClusterUnion()
-    : _clusterPaths = <ui.Path>[],
-      _clusterBounds = <ui.Rect>[],
-      _clusterOwned = <bool>[];
+    : _clusterBounds = <ui.Rect>[],
+      _clusterSlots = <_ClusterSlots>[];
 
-  // Every inherited cluster `Path` is shared with whatever [copy] was
-  // called on (see there) — `false` until [add] replaces one with a
-  // freshly-built `Path` of its own, `_clusterOwned` is what lets [build]
-  // tell the two cases apart.
-  _ClusterUnion._of(List<ui.Path> paths, List<ui.Rect> bounds)
-    : _clusterPaths = List<ui.Path>.of(paths),
-      _clusterBounds = List<ui.Rect>.of(bounds),
-      _clusterOwned = List<bool>.filled(paths.length, false, growable: true);
+  // Every inherited cluster's slots are shared with whatever [copy] was
+  // called on (see there) — `false` until [add] replaces a slot with a
+  // freshly-built `Path` of its own, each slot's owned flag is what lets
+  // [build] tell the two cases apart. See `_ClusterSlots.copy`.
+  _ClusterUnion._of(List<ui.Rect> bounds, List<_ClusterSlots> slots)
+    : _clusterBounds = List<ui.Rect>.of(bounds),
+      _clusterSlots = <_ClusterSlots>[
+        for (final _ClusterSlots s in slots) s.copy(),
+      ];
 
-  final List<ui.Path> _clusterPaths;
   final List<ui.Rect> _clusterBounds;
-  final List<bool> _clusterOwned;
+  final List<_ClusterSlots> _clusterSlots;
 
-  /// A shallow copy: the backing lists get independent copies so later
-  /// [add] calls on the copy don't affect the original, but the cluster
-  /// `Path` instances themselves are shared unmutated — [add] only ever
-  /// replaces a list entry with a freshly-built `Path` (via `addPath` on a
-  /// brand-new wrapper, or `Path.combine`'s own fresh result), never
-  /// mutates a previously-placed cluster `Path` in place, so sharing them
-  /// across copies is safe. Every entry starts `false` in `_clusterOwned`
-  /// on the copy regardless of its status on the original — see [build].
-  _ClusterUnion copy() => _ClusterUnion._of(_clusterPaths, _clusterBounds);
+  /// A shallow copy: the backing lists (and each cluster's own slots, see
+  /// [_ClusterSlots.copy]) get independent copies so later [add] calls on
+  /// the copy don't affect the original, but the `Path` instances
+  /// themselves are shared unmutated — [add] only ever replaces a slot with
+  /// a freshly-built `Path` (via `addPath` on a brand-new wrapper, or
+  /// `Path.combine`'s own fresh result), never mutates a previously-placed
+  /// one in place, so sharing them across copies is safe. Every slot starts
+  /// un-owned on the copy regardless of its status on the original — see
+  /// [build].
+  _ClusterUnion copy() => _ClusterUnion._of(_clusterBounds, _clusterSlots);
 
   /// Merges [piece] into whichever cluster(s) it overlaps, or starts a new
   /// cluster of its own if it overlaps none.
@@ -1402,68 +1427,180 @@ class _ClusterUnion {
       for (int i = 0; i < _clusterBounds.length; i++)
         if (_clusterBounds[i].overlaps(pieceBounds)) i,
     ];
+    final ui.Path wrapped = ui.Path()
+      ..fillType = ui.PathFillType.evenOdd
+      ..addPath(piece, ui.Offset.zero);
     if (overlapping.isEmpty) {
-      _clusterPaths.add(
-        ui.Path()
-          ..fillType = ui.PathFillType.evenOdd
-          ..addPath(piece, ui.Offset.zero),
-      );
       _clusterBounds.add(pieceBounds);
-      _clusterOwned.add(true);
+      _clusterSlots.add(_ClusterSlots.single(wrapped));
       return;
     }
     final int target = overlapping.first;
-    ui.Path merged = ui.Path.combine(
-      ui.PathOperation.union,
-      _clusterPaths[target],
-      piece,
-    )..fillType = ui.PathFillType.evenOdd;
     ui.Rect mergedBounds = _clusterBounds[target].expandToInclude(pieceBounds);
+    _ClusterSlots mergedSlots = _clusterSlots[target];
     // This piece bridges more than one previously-separate cluster (e.g.
     // three glyphs all touching each other) — fold every other overlapping
     // cluster into the same merge, back to front so removing one doesn't
     // shift the index of the next.
     for (int j = overlapping.length - 1; j >= 1; j--) {
       final int i = overlapping[j];
-      merged = ui.Path.combine(ui.PathOperation.union, merged, _clusterPaths[i])
-        ..fillType = ui.PathFillType.evenOdd;
       mergedBounds = mergedBounds.expandToInclude(_clusterBounds[i]);
-      _clusterPaths.removeAt(i);
+      mergedSlots = mergedSlots.merge(_clusterSlots[i]);
       _clusterBounds.removeAt(i);
-      _clusterOwned.removeAt(i);
+      _clusterSlots.removeAt(i);
     }
-    _clusterPaths[target] = merged;
     _clusterBounds[target] = mergedBounds;
-    // `merged` is always a fresh `Path.combine`/wrapper result private to
-    // this instance, regardless of whether `target`'s previous entry was
-    // owned or inherited via [copy] — see [build].
-    _clusterOwned[target] = true;
+    _clusterSlots[target] = mergedSlots.merge(_ClusterSlots.single(wrapped));
   }
 
   /// Joins every disjoint cluster into one path — a cheap `addPath` per
   /// cluster, safe because clusters never overlap each other by
   /// construction. Returns `null` if nothing was ever added.
   ///
-  /// When exactly one cluster exists *and* [add] built it fresh for this
-  /// instance (`_clusterOwned[0]`), it's returned directly rather than
-  /// wrapped in yet another `addPath` copy — safe only because nothing
-  /// else can hold a reference to a `Path` this instance itself built (see
-  /// [add]). A cluster inherited via [copy] is never marked owned, even if
-  /// it's the sole survivor here, since the source `_ClusterUnion` (e.g. a
-  /// `TextMorph`'s settled-cluster cache, reused across many future frames)
-  /// may still be holding the exact same `Path` instance — returning that
-  /// one directly would let a caller mutating the result (this is a public
-  /// entry point via `pathAt`/`frameAt`) silently corrupt the cache.
+  /// When exactly one cluster exists *and* it reduces to a single `Path`
+  /// this instance itself built (see [_ClusterSlots.reduce]), it's returned
+  /// directly rather than wrapped in yet another `addPath` copy — safe only
+  /// because nothing else can hold a reference to a `Path` this instance
+  /// itself built (see [add]). A slot inherited via [copy] is never marked
+  /// owned, even if it's the sole survivor here, since the source
+  /// `_ClusterUnion` (e.g. a `TextMorph`'s settled-cluster cache, reused
+  /// across many future frames) may still be holding the exact same `Path`
+  /// instance — returning that one directly would let a caller mutating the
+  /// result (this is a public entry point via `pathAt`/`frameAt`) silently
+  /// corrupt the cache.
   ui.Path? build() {
-    if (_clusterPaths.isEmpty) return null;
-    if (_clusterPaths.length == 1 && _clusterOwned[0]) {
-      return _clusterPaths.single;
+    if (_clusterSlots.isEmpty) return null;
+    final List<ui.Path> finals = <ui.Path>[];
+    bool singleOwned = false;
+    for (final _ClusterSlots slots in _clusterSlots) {
+      final (ui.Path? path, bool owned) = slots.reduce();
+      if (path == null) continue;
+      finals.add(path);
+      singleOwned = owned;
+    }
+    if (finals.isEmpty) return null;
+    if (finals.length == 1 && singleOwned) {
+      return finals.single;
     }
     final ui.Path result = ui.Path()..fillType = ui.PathFillType.evenOdd;
-    for (final ui.Path cluster in _clusterPaths) {
+    for (final ui.Path cluster in finals) {
       result.addPath(cluster, ui.Offset.zero);
     }
     return result;
+  }
+}
+
+/// One cluster's pieces, combined via a binary-carry merge instead of one
+/// ever-growing accumulator — see [_ClusterUnion]'s class doc for why.
+/// `_paths[i]`/`_owned[i]` together hold either nothing (`null`) or the
+/// combined `Path` of exactly 2^i pieces, mirroring one bit of a binary
+/// counter; [merge] ripples a new piece through exactly like incrementing
+/// one. `_owned[i]` follows the same rule [_ClusterUnion]'s own ownership
+/// tracking does: `true` only for a `Path` this instance built itself
+/// (safe to return directly from [reduce]/`build`), `false` for one shared
+/// with a `copy` this instance didn't create.
+class _ClusterSlots {
+  _ClusterSlots.single(ui.Path piece)
+    : _paths = <ui.Path?>[piece],
+      _owned = <bool>[true];
+
+  _ClusterSlots._(this._paths, this._owned);
+
+  final List<ui.Path?> _paths;
+  final List<bool> _owned;
+
+  /// Independent slot lists so a later [merge] on the copy doesn't affect
+  /// the original, but every `Path` an un-owned slot holds is
+  /// downgraded to un-owned here regardless of its status on the source —
+  /// see [_ClusterUnion.copy].
+  _ClusterSlots copy() => _ClusterSlots._(
+    List<ui.Path?>.of(_paths),
+    List<bool>.filled(_paths.length, false, growable: true),
+  );
+
+  /// Combines [other]'s slots into this cluster's — used both to merge one
+  /// new piece in (as a fresh single-slot [_ClusterSlots]) and to bridge two
+  /// previously-separate clusters a new piece turned out to touch both of.
+  /// Ripples exactly like binary addition: each slot `i` sums to at most 3
+  /// same-"denomination" pieces (this slot, `other`'s slot, and any carry
+  /// rippling up from `i - 1`), combines the first two of those into a
+  /// carry for slot `i + 1`, and leaves a third (if present) sitting at `i`
+  /// unmerged — so no `Path.combine` call ever operates on more than two
+  /// same-sized operands, and a cluster of `k` pieces costs O(k log k) total
+  /// across every [merge] that built it, not O(k²).
+  _ClusterSlots merge(_ClusterSlots other) {
+    final int maxLen =
+        (_paths.length > other._paths.length
+            ? _paths.length
+            : other._paths.length) +
+        1;
+    final List<ui.Path?> result = List<ui.Path?>.filled(
+      maxLen,
+      null,
+      growable: true,
+    );
+    final List<bool> resultOwned = List<bool>.filled(
+      maxLen,
+      false,
+      growable: true,
+    );
+    ui.Path? carry;
+    for (int i = 0; i < maxLen; i++) {
+      final List<ui.Path> present = <ui.Path>[];
+      final List<bool> presentOwned = <bool>[];
+      if (i < _paths.length && _paths[i] != null) {
+        present.add(_paths[i]!);
+        presentOwned.add(_owned[i]);
+      }
+      if (i < other._paths.length && other._paths[i] != null) {
+        present.add(other._paths[i]!);
+        presentOwned.add(other._owned[i]);
+      }
+      if (carry != null) {
+        present.add(carry);
+        presentOwned.add(true);
+      }
+      if (present.length <= 1) {
+        result[i] = present.isEmpty ? null : present[0];
+        resultOwned[i] = present.isEmpty ? false : presentOwned[0];
+        carry = null;
+      } else {
+        carry = ui.Path.combine(ui.PathOperation.union, present[0], present[1])
+          ..fillType = ui.PathFillType.evenOdd;
+        if (present.length == 3) {
+          result[i] = present[2];
+          resultOwned[i] = presentOwned[2];
+        }
+      }
+    }
+    while (result.isNotEmpty && result.last == null) {
+      result.removeLast();
+      resultOwned.removeLast();
+    }
+    return _ClusterSlots._(result, resultOwned);
+  }
+
+  /// Flattens whatever slots remain (at most O(log k) of them for a k-piece
+  /// cluster) into one `Path`, alongside whether that `Path` is this
+  /// instance's own (see class doc) — cheap even though it's a sequential
+  /// `Path.combine` fold, since so few slots are ever left un-combined at
+  /// once.
+  (ui.Path?, bool) reduce() {
+    ui.Path? combined;
+    bool owned = false;
+    for (int i = 0; i < _paths.length; i++) {
+      final ui.Path? p = _paths[i];
+      if (p == null) continue;
+      if (combined == null) {
+        combined = p;
+        owned = _owned[i];
+      } else {
+        combined = ui.Path.combine(ui.PathOperation.union, combined, p)
+          ..fillType = ui.PathFillType.evenOdd;
+        owned = true;
+      }
+    }
+    return (combined, owned);
   }
 }
 

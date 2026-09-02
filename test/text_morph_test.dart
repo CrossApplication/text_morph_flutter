@@ -1408,6 +1408,28 @@ void main() {
       }
     }, timeout: const Timeout(Duration(seconds: 10)));
 
+    test('pathAt across a full transition stays fast even when stagger '
+        'reflow makes a real, connected cluster of touching glyphs grow to '
+        'a sizable fraction of the string (regression: even correctly '
+        'cluster-scoped, unioning a cluster\'s pieces one at a time into an '
+        'ever-growing per-cluster accumulator made that cluster\'s own cost '
+        'scale with its size — measured before the binary-carry merge '
+        'below existed, byIndex/stagger 0.8, 61-frame transition: 640 '
+        'glyphs took 32.1s; stagger 0 over the same 640 glyphs took 0.91s, '
+        'see issue #5)', () {
+      final TextMorph morph = TextMorph(
+        font: font,
+        from: 'a' * 640,
+        to: 'b' * 640,
+        fontSize: 32,
+        stagger: 0.8,
+        options: const MorphOptions(alignment: GlyphAlignment.byIndex),
+      );
+      for (int i = 0; i <= 60; i++) {
+        expect(morph.pathAt(i / 60).getBounds().isEmpty, isFalse);
+      }
+    }, timeout: const Timeout(Duration(seconds: 10)));
+
     group('currentGlyphsAt', () {
       ui.Rect boundsOfGlyphs(List<GlyphPathResult> glyphs) {
         ui.Path path = ui.Path();
