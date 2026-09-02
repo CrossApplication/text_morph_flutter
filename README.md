@@ -4,7 +4,10 @@ Shape-level text morphing for Flutter: instead of cross-fading, `Morph`
 animates one string's glyph *outlines* into another's (or into an arbitrary
 vector shape), built on top of `glyph_path` and `glyph_path_flutter`.
 
-> **v1.0.0 — initial release.**
+[![pub package](https://img.shields.io/pub/v/text_morph_flutter.svg)](https://pub.dev/packages/text_morph_flutter)
+[![pub points](https://img.shields.io/pub/points/text_morph_flutter)](https://pub.dev/packages/text_morph_flutter/score)
+[![CI](https://github.com/CrossApplication/text_morph_flutter/actions/workflows/ci.yml/badge.svg)](https://github.com/CrossApplication/text_morph_flutter/actions/workflows/ci.yml)
+[![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](LICENSE)
 
 ## Demos
 

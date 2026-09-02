@@ -2,7 +2,7 @@ name: text_morph_flutter
 description: >-
   Shape-level text morphing animations for Flutter, built on glyph_path and
   glyph_path_flutter — animates one string's glyph outlines into another's.
-version: 1.0.0
+version: 1.1.0
 homepage: https://github.com/CrossApplication/text_morph_flutter
 repository: https://github.com/CrossApplication/text_morph_flutter
 
